@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.1.0 — Gaming Anti-Stutter Audio Engine & Verified GitHub Auto-Updater
+
+- **Gaming Anti-Stutter Audio Engine (Zero-Chop Under 100% GPU Load):**
+  - **Decoupled MMCSS `Pro Audio` WASAPI Thread:** Separated real-time WASAPI I/O (`100 ms` capture buffer, `150 ms` render buffer) from neural DSP inference onto a dedicated worker thread connected by lock-guarded circular float rings with smooth drift trimming and clickless underrun fade recovery. Removed per-10 ms COM endpoint polling in favor of event-driven topology flags.
+  - **High-Priority DX12 Async Compute DirectML Queue:** Runs `VoxLock v2 FP16` on a dedicated `D3D12_COMMAND_LIST_TYPE_COMPUTE` (`D3D12_COMMAND_QUEUE_PRIORITY_HIGH`) queue via `OrtSessionOptionsAppendExecutionProviderEx_DML` so heavy 3D game rendering does not starve audio frames, with zero-alloc tensor reuse and `Buffer.Span` state copies.
+  - **Smart Gaming Buffer & Automatic GPU→CPU Failover:** Configurable **Gaming Buffer (Anti-Stutter)** toggle (`~85 ms` default vs `~55 ms` Low Latency) plus automatic failover to `CPU (AVX2)` if a game saturates the GPU past real-time budget for ~1.5s, with a one-click **Return to GPU** button in **Settings → System**.
+- **SHA-256-Verified GitHub Auto-Updater:**
+  - Startup & on-demand update checks strictly pinned to `https://api.github.com/repos/houseofbugs/PipeDown/releases/latest` (toggleable in **Settings → System**).
+  - Enforces GitHub HTTPS domain pinning and validates downloads against **`SHA256SUMS.txt`** before restoring the physical mic, running `--silent-update` (or portable ZIP replacement), preserving all voice profiles in `%LOCALAPPDATA%\PipeDown`, and relaunching automatically.
+
 ## v1.0.0 — Initial `PipeDown` Release
 
 - **5-Step Apple Onboarding Wizard & 15s Read-Aloud Enrollment:**

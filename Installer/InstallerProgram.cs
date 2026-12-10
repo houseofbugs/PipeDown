@@ -14,14 +14,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("PipeDown Setup")]
 [assembly: AssemblyProduct("PipeDown")]
 [assembly: AssemblyDescription("PipeDown Offline Self-Contained Windows x64 Installer")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace PipeDownSetup
 {
     internal static class Program
     {
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.1.0";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
@@ -164,6 +164,11 @@ namespace PipeDownSetup
                 return 0;
             }
 
+            if (args != null && args.Any(a => string.Equals(a, "--silent-update", StringComparison.OrdinalIgnoreCase)))
+            {
+                return RunSilentUpdate(args);
+            }
+
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -172,6 +177,100 @@ namespace PipeDownSetup
             bool isUpdate = DetectExistingInstallation(out existingDir);
             Application.Run(new SetupForm(isUpdate, existingDir));
             return 0;
+        }
+
+        private static string GetArgValue(string[] args, string flagName)
+        {
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (string.Equals(args[i], flagName, StringComparison.OrdinalIgnoreCase))
+                    return args[i + 1];
+            }
+            return null;
+        }
+
+        private static int RunSilentUpdate(string[] args)
+        {
+            try
+            {
+                bool noLaunch = args.Any(a => string.Equals(a, "--no-launch", StringComparison.OrdinalIgnoreCase));
+                string targetDir = GetArgValue(args, "--target");
+                if (string.IsNullOrWhiteSpace(targetDir))
+                {
+                    string existingDir;
+                    if (DetectExistingInstallation(out existingDir) && !string.IsNullOrWhiteSpace(existingDir))
+                        targetDir = existingDir;
+                    else
+                        targetDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "PipeDown");
+                }
+
+                string pidStr = GetArgValue(args, "--pid");
+                int parentPid;
+                if (!string.IsNullOrWhiteSpace(pidStr) && int.TryParse(pidStr, out parentPid) && parentPid > 0)
+                {
+                    try
+                    {
+                        using (Process parentProc = Process.GetProcessById(parentPid))
+                        {
+                            parentProc.WaitForExit(8000);
+                        }
+                    }
+                    catch { }
+                }
+
+                if (!noLaunch)
+                {
+                    foreach (Process p in Process.GetProcessesByName("PipeDown"))
+                    {
+                        try
+                        {
+                            if (p.CloseMainWindow())
+                                p.WaitForExit(2000);
+                            if (!p.HasExited)
+                            {
+                                p.Kill();
+                                p.WaitForExit(1500);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                ExtractPayloadToDirectory(targetDir, null);
+
+                string exePath = Path.Combine(targetDir, "PipeDown.exe");
+                string iconPath = Path.Combine(targetDir, "PipeDown.ico");
+
+                if (!noLaunch)
+                {
+                    string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "PipeDown.lnk");
+                    string startMenuLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PipeDown.lnk");
+                    if (File.Exists(desktopLnk))
+                        SetupForm.CreateShortcut(desktopLnk, exePath, targetDir, iconPath, "PipeDown");
+                    if (File.Exists(startMenuLnk))
+                        SetupForm.CreateShortcut(startMenuLnk, exePath, targetDir, iconPath, "PipeDown");
+
+                    SetupForm.RegisterUninstaller(targetDir, iconPath);
+
+                    if (File.Exists(exePath))
+                    {
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = exePath,
+                            WorkingDirectory = targetDir,
+                            UseShellExecute = true
+                        });
+                    }
+                }
+
+                Console.WriteLine(string.Format("[PipeDown Silent Update] OK! Version={0} | Target={1}", AppVersion, targetDir));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[PipeDown Silent Update] ERROR: " + ex.Message);
+                return 3;
+            }
         }
     }
 

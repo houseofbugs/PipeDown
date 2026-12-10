@@ -132,6 +132,30 @@
                         </Grid>
                     </Border>
 
+                    <!-- Contextual GitHub Update Banner -->
+                    <Border x:Name="UpdateAvailableBanner" Visibility="Collapsed"
+                            Background="#142338" BorderBrush="#4D0A84FF" BorderThickness="1"
+                            CornerRadius="12" Padding="14,10" Margin="0,0,0,14">
+                        <Grid>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,140,0">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" Fill="#0A84FF" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="UpdateBannerText" Text="PipeDown update available"
+                                               FontSize="12.2" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <TextBlock x:Name="UpdateBannerSubText" Text="Verified via GitHub Releases SHA-256"
+                                           FontSize="11" Foreground="#8E8E93" Margin="15,2,0,0" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <Button x:Name="DismissUpdateBannerBtn" Style="{StaticResource AppleLinkButtonStyle}" Foreground="#8E8E93"
+                                        FontSize="11.5" Content="Later" Margin="0,0,10,0" VerticalAlignment="Center"
+                                        Click="DismissUpdateBannerBtn_Click"/>
+                                <Button x:Name="UpdateNowBannerBtn" Style="{StaticResource ApplePrimaryButtonStyle}" Padding="10,6" FontSize="11.5"
+                                        Content="Update &amp; Restart" Click="InstallUpdateBtn_Click"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
                     <!-- 1. HERO VOICE VISUALIZER CARD -->
                     <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,0,15">
                         <StackPanel>
@@ -694,14 +718,43 @@
 
                         <!-- TAB 5: SYSTEM & GPU -->
                         <StackPanel x:Name="PaneSystem" Visibility="Collapsed">
-                            <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Padding="16,14" Margin="0,0,0,14">
+                            <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Margin="0,0,0,14">
                                 <StackPanel>
-                                    <TextBlock Text="Neural Acceleration" FontSize="12.8" FontWeight="SemiBold" Foreground="#F5F5F7" Margin="0,0,0,8"/>
-                                    <ComboBox x:Name="SettingsProviderCombo" Style="{StaticResource AppleComboBoxStyle}"
-                                              SelectionChanged="SettingsProviderCombo_SelectionChanged" Margin="0,0,0,10"/>
-                                    <Grid>
-                                        <TextBlock x:Name="LblProviderActiveStatus" Text="TSE: DirectML GPU · CAM++: CPU Async" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
-                                        <TextBlock x:Name="PerfBadgeText" Text="CPU 0.3% · ~42 ms" FontSize="11.5" FontWeight="SemiBold" Foreground="#30D158" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <StackPanel Margin="16,14">
+                                        <TextBlock Text="Neural Acceleration" FontSize="12.8" FontWeight="SemiBold" Foreground="#F5F5F7" Margin="0,0,0,8"/>
+                                        <ComboBox x:Name="SettingsProviderCombo" Style="{StaticResource AppleComboBoxStyle}"
+                                                  SelectionChanged="SettingsProviderCombo_SelectionChanged" Margin="0,0,0,10"/>
+                                        <Grid>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                <TextBlock x:Name="LblProviderActiveStatus" Text="TSE: DirectML GPU · CAM++: CPU Async" FontSize="11.3" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                                <Button x:Name="ReturnToGpuBtn" Style="{StaticResource AppleLinkButtonStyle}" Content="Return to GPU"
+                                                        FontSize="11.3" Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"
+                                                        Click="ReturnToGpuBtn_Click"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="PerfBadgeText" Text="CPU 0.3% · ~85 ms" FontSize="11.3" FontWeight="SemiBold" Foreground="#30D158" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <Border Height="1" Background="#12FFFFFF" Margin="15,0"/>
+
+                                    <Grid Margin="15,13">
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="Gaming Buffer (Anti-Stutter)" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock Text="Absorbs GPU game spikes (~85 ms). Off = Low Latency (~55 ms)." FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="SettingsGamingBufferCheck" Style="{StaticResource AppleSmallToggleSwitchStyle}" IsChecked="True"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Center" Click="SettingsGamingBufferCheck_Click"/>
+                                    </Grid>
+
+                                    <Border Height="1" Background="#12FFFFFF" Margin="15,0"/>
+
+                                    <Grid Margin="15,13">
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="Auto CPU Failover on GPU Load" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock Text="Switches to CPU automatically if a game saturates your GPU." FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="SettingsAutoFailoverCheck" Style="{StaticResource AppleSmallToggleSwitchStyle}" IsChecked="True"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Center" Click="SettingsAutoFailoverCheck_Click"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -742,8 +795,33 @@
                                 </StackPanel>
                             </Border>
 
+                            <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <Grid Margin="15,13">
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="Check for Updates Automatically" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock Text="Checks GitHub Releases on startup · SHA-256 verified" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="SettingsAutoUpdateCheck" Style="{StaticResource AppleSmallToggleSwitchStyle}" IsChecked="True"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Center" Click="SettingsAutoUpdateCheck_Click"/>
+                                    </Grid>
+
+                                    <Border Height="1" Background="#12FFFFFF" Margin="15,0"/>
+
+                                    <Grid Margin="15,12">
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="Software Updates" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.1.0 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <Button x:Name="CheckUpdatesBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="11,6" FontSize="11.5"
+                                                Content="Check Now" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                Click="CheckUpdatesBtn_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
                             <Grid Margin="4,4,4,0">
-                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.0.0 · Crash Journal Active" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.1.0 · Crash Journal Active" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
                                 <Button Style="{StaticResource AppleDangerTextButtonStyle}" Content="Quit PipeDown"
                                         HorizontalAlignment="Right" VerticalAlignment="Center" Click="FullExitButton_Click"/>
                             </Grid>

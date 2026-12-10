@@ -4,14 +4,15 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `1.0.x` | Yes |
+| `1.1.x` | Yes |
+| `1.0.x` | Security fixes via `1.1.x` |
 
 ## Security Architecture & Boundaries
 
 PipeDown is designed as an offline-first local audio processing appliance:
 
 - **Zero Telemetry or Audio Upload:** All audio buffers, ONNX speaker inference (`VoxLock v2` & `WeSpeaker CAM++`), and locally enrolled embeddings stay exclusively on the user's Windows PC.
-- **No Auto-Updater:** PipeDown never polls remote endpoints on startup or in the background.
+- **SHA-256-Verified GitHub Releases Auto-Updater:** Toggleable under **Settings → System → Check for Updates Automatically**. Only queries `https://api.github.com/repos/houseofbugs/PipeDown/releases/latest`, restricts asset/redirect URLs to official GitHub HTTPS hosts, and validates downloads against `SHA256SUMS.txt` before applying an update.
 - **Verified Optional Virtual Driver Install:** PipeDown does not redistribute proprietary third-party driver binaries in its public repository or releases. Only upon explicit user click in Setup, `VbCableInstaller` downloads the virtual driver archive strictly over HTTPS from `https://download.vb-audio.com/`, verifies Authenticode signatures via Windows `WinVerifyTrust`, and checks VB-Audio's publisher certificate subject before requesting UAC elevation.
 - **CoreAudio Restore Journal:** Physical microphone state is persisted atomically in `%LOCALAPPDATA%\PipeDown\last_mic_state.json` prior to routing changes so crashes never strand Windows on a silent virtual endpoint.
 

@@ -128,6 +128,19 @@ internal static class NativeMethods
 
     [DllImport("ole32.dll")]
     public static extern int PropVariantClear(ref PropVariant pvar);
+
+    public const int AVRT_PRIORITY_CRITICAL = 2;
+
+    [DllImport("avrt.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr AvSetMmThreadCharacteristicsW(string taskName, ref uint taskIndex);
+
+    [DllImport("avrt.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AvSetMmThreadPriority(IntPtr avrtHandle, int priority);
+
+    [DllImport("avrt.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AvRevertMmThreadCharacteristics(IntPtr avrtHandle);
 }
 
 [ComImport]

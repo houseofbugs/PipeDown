@@ -63,6 +63,9 @@ public partial class MainWindow : Window
     private int _targetPromptIndex;
     private int _blockedPromptIndex;
     private EnrollmentRole _modalEnrollRole = EnrollmentRole.TargetKeep;
+    private UpdateCheckResult? _pendingUpdate;
+    private bool _isCheckingUpdates;
+    private bool _isUpdatingApp;
 
     private static readonly string[] TargetReadAloudPrompts =
     [
@@ -98,8 +101,9 @@ public partial class MainWindow : Window
 
         try { Icon = TrayIconBuilder.CreateWindowIcon(); } catch { }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0, 0);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 0, 0);
         SystemVersionFooterText.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Crash Journal Active";
+        LblUpdateStatus.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Up to date";
 
         _suppressUiEvents = true;
         SettingsProviderCombo.ItemsSource = new[]
@@ -114,6 +118,7 @@ public partial class MainWindow : Window
         PopulateDevicesAndStartEngine();
 
         _audioEngine.DeviceTopologyChanged += OnHardwareTopologyChanged;
+        _audioEngine.Processor.AutoFailoverTriggered += OnAutoGpuFailoverTriggered;
         _hotkeyManager.HotkeyPressed += OnGlobalHotkeyPressed;
         ApplyConfiguredHotkeys();
 
@@ -223,6 +228,7 @@ public partial class MainWindow : Window
             _audioEngine.Processor.SwitchInferenceDevice(_settings.DeviceMode);
         }
 
+        _audioEngine.GamingBufferMode = _settings.GamingBufferMode;
         _audioEngine.Processor.LoadSavedProfiles(_targetTseEnrollment, _targetEmbedding, _blockedEmbedding);
         _audioEngine.Processor.UpdateSettings(_settings);
 
@@ -303,6 +309,9 @@ public partial class MainWindow : Window
         _recordingHotkeyTarget = null;
         _suppressUiEvents = true;
         SettingsProviderCombo.SelectedIndex = _settings.DeviceMode == InferenceDeviceMode.DirectMlGpu ? 0 : 1;
+        SettingsGamingBufferCheck.IsChecked = _settings.GamingBufferMode;
+        SettingsAutoFailoverCheck.IsChecked = _settings.AutoGpuFailover;
+        SettingsAutoUpdateCheck.IsChecked = _settings.AutoCheckUpdates;
         SettingsAutostartCheck.IsChecked = _settings.StartWithWindows;
         SettingsAutoSwitchMicCheck.IsChecked = _settings.AutoSwitchWindowsMic;
         SettingsOsdOverlayCheck.IsChecked = _settings.ShowHotkeyOsdOverlay;
@@ -354,7 +363,14 @@ public partial class MainWindow : Window
 
     private void RefreshProviderStatusText()
     {
-        LblProviderActiveStatus.Text = $"TSE: {_audioEngine.Processor.TseEngine.ActiveProvider}  ·  CAM++: {_audioEngine.Processor.CamEncoder.ActiveProvider}";
+        bool autoFallback = _audioEngine.Processor.IsAutoGpuFallbackActive;
+        string tseProvider = autoFallback
+            ? "CPU (Auto-Fallback)"
+            : _audioEngine.Processor.TseEngine.ActiveProvider;
+        float infMs = _audioEngine.Processor.Telemetry.InferenceMs;
+        string infStr = infMs > 0.05f ? $" · {infMs:F1} ms" : "";
+        LblProviderActiveStatus.Text = $"TSE: {tseProvider}{infStr}  ·  CAM++: {_audioEngine.Processor.CamEncoder.ActiveProvider}";
+        ReturnToGpuBtn.Visibility = autoFallback ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void SettingsProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -366,13 +382,179 @@ public partial class MainWindow : Window
             ? InferenceDeviceMode.DirectMlGpu
             : InferenceDeviceMode.Cpu;
 
-        if (desired == _settings.DeviceMode)
+        if (desired == _settings.DeviceMode && !_audioEngine.Processor.IsAutoGpuFallbackActive)
             return;
 
         _settings.DeviceMode = desired;
-        _audioEngine.Processor.SwitchInferenceDevice(desired);
+        _audioEngine.Processor.SwitchInferenceDevice(desired, isAutoFallback: false);
         RefreshProviderStatusText();
         SaveSettingsOnly();
+    }
+
+    private void OnAutoGpuFailoverTriggered(string msg)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            RefreshProviderStatusText();
+            ShowHotkeyOsdIfEnabled("CPU", "GPU saturated — switched to CPU", AppleAmber);
+        });
+    }
+
+    private void ReturnToGpuBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.DeviceMode = InferenceDeviceMode.DirectMlGpu;
+        _suppressUiEvents = true;
+        SettingsProviderCombo.SelectedIndex = 0;
+        _suppressUiEvents = false;
+        _audioEngine.Processor.SwitchInferenceDevice(InferenceDeviceMode.DirectMlGpu, isAutoFallback: false);
+        RefreshProviderStatusText();
+        SaveSettingsOnly();
+    }
+
+    private void SettingsGamingBufferCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.GamingBufferMode = SettingsGamingBufferCheck.IsChecked == true;
+        _audioEngine.GamingBufferMode = _settings.GamingBufferMode;
+        SaveSettingsOnly();
+    }
+
+    private void SettingsAutoFailoverCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.AutoGpuFailover = SettingsAutoFailoverCheck.IsChecked == true;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SaveSettingsOnly();
+    }
+
+    private void SettingsAutoUpdateCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.AutoCheckUpdates = SettingsAutoUpdateCheck.IsChecked == true;
+        SaveSettingsOnly();
+    }
+
+    private async void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdatingApp || _isCheckingUpdates)
+            return;
+
+        if (_pendingUpdate is { IsUpdateAvailable: true })
+        {
+            await StartDownloadAndApplyUpdateAsync();
+            return;
+        }
+
+        _isCheckingUpdates = true;
+        CheckUpdatesBtn.IsEnabled = false;
+        CheckUpdatesBtn.Content = "Checking...";
+        LblUpdateStatus.Text = "Checking GitHub Releases...";
+        try
+        {
+            var res = await GitHubUpdater.CheckForUpdateAsync();
+            ApplyUpdateCheckResult(res, userInitiated: true);
+        }
+        finally
+        {
+            _isCheckingUpdates = false;
+            CheckUpdatesBtn.IsEnabled = true;
+            if (_pendingUpdate is { IsUpdateAvailable: true })
+                CheckUpdatesBtn.Content = $"Update to {_pendingUpdate.LatestTag}";
+            else
+                CheckUpdatesBtn.Content = "Check Now";
+        }
+    }
+
+    private async void InstallUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        await StartDownloadAndApplyUpdateAsync();
+    }
+
+    private void DismissUpdateBannerBtn_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateAvailableBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task CheckForUpdatesOnStartupAsync()
+    {
+        try
+        {
+            await Task.Delay(3000);
+            if (!_settings.AutoCheckUpdates || _isUpdatingApp)
+                return;
+
+            var res = await GitHubUpdater.CheckForUpdateAsync();
+            await Dispatcher.InvokeAsync(() => ApplyUpdateCheckResult(res, userInitiated: false));
+        }
+        catch { }
+    }
+
+    private void ApplyUpdateCheckResult(UpdateCheckResult res, bool userInitiated)
+    {
+        if (!res.Success)
+        {
+            if (userInitiated)
+                LblUpdateStatus.Text = res.ErrorMessage ?? "Could not reach GitHub Releases.";
+            return;
+        }
+
+        if (res.IsUpdateAvailable)
+        {
+            _pendingUpdate = res;
+            UpdateBannerText.Text = $"PipeDown {res.LatestTag} is available";
+            UpdateBannerSubText.Text = "Verified via GitHub Releases SHA-256 checksum";
+            UpdateAvailableBanner.Visibility = Visibility.Visible;
+            LblUpdateStatus.Text = $"Update ready: {res.LatestTag} (current v{res.CurrentVersion.Major}.{res.CurrentVersion.Minor}.{res.CurrentVersion.Build})";
+            if (!_isUpdatingApp)
+                CheckUpdatesBtn.Content = $"Update to {res.LatestTag}";
+        }
+        else
+        {
+            _pendingUpdate = null;
+            LblUpdateStatus.Text = $"PipeDown v{res.CurrentVersion.Major}.{res.CurrentVersion.Minor}.{res.CurrentVersion.Build} · Up to date";
+            CheckUpdatesBtn.Content = "Check Now";
+        }
+    }
+
+    private async Task StartDownloadAndApplyUpdateAsync()
+    {
+        if (_isUpdatingApp || _pendingUpdate is not { IsUpdateAvailable: true } update)
+            return;
+
+        _isUpdatingApp = true;
+        UpdateNowBannerBtn.IsEnabled = false;
+        DismissUpdateBannerBtn.IsEnabled = false;
+        CheckUpdatesBtn.IsEnabled = false;
+
+        var progress = new Progress<string>(msg =>
+        {
+            UpdateBannerSubText.Text = msg;
+            LblUpdateStatus.Text = msg;
+        });
+
+        var (ok, resultMsg) = await GitHubUpdater.DownloadVerifyAndLaunchUpdateAsync(
+            update,
+            progress,
+            () =>
+            {
+                SaveSettingsOnly();
+                _audioEngine.Stop();
+                RestoreRealMicInWindowsSafe();
+            });
+
+        if (ok)
+        {
+            ExitApplication();
+        }
+        else
+        {
+            _isUpdatingApp = false;
+            UpdateNowBannerBtn.IsEnabled = true;
+            DismissUpdateBannerBtn.IsEnabled = true;
+            CheckUpdatesBtn.IsEnabled = true;
+            UpdateBannerSubText.Text = resultMsg;
+            LblUpdateStatus.Text = resultMsg;
+        }
     }
 
     private void ApplyConfiguredHotkeys()
@@ -789,6 +971,9 @@ public partial class MainWindow : Window
             SettingsAutostartCheck.IsChecked = _settings.StartWithWindows;
             SettingsAutoSwitchMicCheck.IsChecked = _settings.AutoSwitchWindowsMic;
             SettingsOsdOverlayCheck.IsChecked = _settings.ShowHotkeyOsdOverlay;
+            SettingsGamingBufferCheck.IsChecked = _settings.GamingBufferMode;
+            SettingsAutoFailoverCheck.IsChecked = _settings.AutoGpuFailover;
+            SettingsAutoUpdateCheck.IsChecked = _settings.AutoCheckUpdates;
             SettingsProviderCombo.SelectedIndex = _settings.DeviceMode == InferenceDeviceMode.DirectMlGpu ? 0 : 1;
 
             PresetMuzzleRadio.IsChecked = _settings.ActivePreset == IsolationPreset.FullMuzzle;
@@ -906,6 +1091,10 @@ public partial class MainWindow : Window
 
         var tel = _audioEngine.Processor.Telemetry;
         PerfBadgeText.Text = $"CPU {tel.CpuUsagePercent:F1}% · ~{tel.LatencyMs:F0} ms";
+        if (SettingsView.Visibility == Visibility.Visible && PaneSystem.Visibility == Visibility.Visible)
+        {
+            RefreshProviderStatusText();
+        }
 
         static double DbToFraction(float db) => Math.Clamp((db + 65.0) / 65.0, 0.0, 1.0);
         double inFrac = DbToFraction(tel.InputDb);
@@ -1142,6 +1331,11 @@ public partial class MainWindow : Window
         if (!hasVirtualCable && !_settings.HasCompletedSetupGuide)
         {
             OpenCableModalAndRefreshStatus();
+        }
+
+        if (_settings.AutoCheckUpdates)
+        {
+            _ = CheckForUpdatesOnStartupAsync();
         }
     }
 

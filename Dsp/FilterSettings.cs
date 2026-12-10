@@ -81,6 +81,11 @@ public sealed class FilterSettings
     public string HotkeyPresetPoliteNod { get; set; } = "";
     public bool ShowHotkeyOsdOverlay { get; set; } = true;
 
+    // --- Gaming Anti-Stutter & Auto-Updates ---
+    public bool GamingBufferMode { get; set; } = true;
+    public bool AutoGpuFailover { get; set; } = true;
+    public bool AutoCheckUpdates { get; set; } = true;
+
     public void ApplyPreset(IsolationPreset preset)
     {
         ActivePreset = preset;

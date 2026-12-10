@@ -11,22 +11,22 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.0.0-0A84FF?style=for-the-badge&logo=github" alt="Release v1.0.0" />
+    <img src="https://img.shields.io/badge/Release-v1.1.0-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.0" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-1C1C1E?style=for-the-badge&logo=windows" alt="Windows 10/11 x64" />
   <a href="https://github.com/houseofbugs/PipeDown/actions/workflows/build.yml">
-    <img src="https://github.com/houseofbugs/PipeDown/actions/workflows/build.yml/badge.svg" alt="Build CI" />
+    <img src="https://img.shields.io/badge/Build-CI-0A84FF?style=for-the-badge&logo=githubactions" alt="Build CI" />
   </a>
 </p>
 
 ---
 
-## Download PipeDown v1.0.0
+## Download PipeDown v1.1.0
 
-**[Download Latest Release (`v1.0.0`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.1.0`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |
@@ -60,7 +60,10 @@ PipeDown launches a **5-step Onboarding Wizard** automatically on first run (and
 
 ## Key Capabilities
 
-- **27M-Parameter `VoxLock v2 FP16` Target Speaker Extraction:** Runs on DirectX 12 GPUs via DirectML (`< 0.5%` GPU usage on NVIDIA RTX Tensor Cores with stock GeForce drivers — no CUDA or TensorRT SDK needed), with automatic AVX2 CPU fallback.
+- **27M-Parameter `VoxLock v2 FP16` + Gaming Anti-Stutter Engine:**
+  - Runs on a dedicated **High-Priority DX12 Async Compute DirectML queue** so 100%-load 3D games don't starve voice processing, with WASAPI I/O decoupled onto a Windows MMCSS **`Pro Audio`** thread.
+  - Includes a toggleable **Smart Gaming Buffer** (`~85 ms` shock-absorber vs `~55 ms` Low-Latency) and **Automatic GPU→CPU (AVX2) Failover** if an extreme game shader spike saturates the GPU.
+- **SHA-256-Verified GitHub Auto-Updater:** Optional (enabled by default, toggleable in **Settings → System**) check against `api.github.com/repos/houseofbugs/PipeDown/releases/latest` that verifies `SHA256SUMS.txt` before performing a seamless silent update while preserving your voice profiles.
 - **Dual-Speaker Cosine Similarity Gate ("Blocked Voice"):**
   - **My Voice (Keep):** Conditions `VoxLock v2` + `WeSpeaker CAM++` (`512-dim`) onto your vocal profile (`target_tse_profile.bin` & `target_embedding.bin`).
   - **Blocked Voice (Mute):** Optional nearby-speaker profile (`blocked_embedding.bin`) that clamps single-talk interference via a `16 ms`-lookahead half-cosine envelope (`5 ms` attack, `80 ms` release) to pure IEEE `0.0f` silence.
@@ -109,8 +112,8 @@ To verify and run safely:
 ## Privacy & Security
 
 - **100% Local Processing:** All audio capture, speaker embeddings, and `VoxLock v2` neural inference run strictly on your PC. Zero microphone audio or voiceprints ever leave your machine.
-- **Zero Telemetry & Zero Auto-Updater:** No analytics, crash uploads, or background update polling.
-- **Verified Driver Setup:** Virtual cable installation only runs on explicit user action, enforces HTTPS pinning to `download.vb-audio.com`, and checks `WinVerifyTrust` Authenticode + VB-Audio publisher identity prior to elevation. See [SECURITY.md](SECURITY.md) for details.
+- **Zero Telemetry:** No analytics, telemetry, or crash uploads. You can disable automatic GitHub Releases update checks anytime under **Settings → System → Check for Updates Automatically**.
+- **SHA-256 & Authenticode Verified Downloads:** In-app updates strictly pin GitHub HTTPS hosts and validate `SHA256SUMS.txt` digests before running. Virtual cable installation only runs on explicit user click, enforces HTTPS pinning to `download.vb-audio.com`, and checks `WinVerifyTrust` Authenticode + VB-Audio publisher identity prior to elevation. See [SECURITY.md](SECURITY.md) for details.
 
 ---
 

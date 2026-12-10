@@ -5,9 +5,11 @@ using PipeDown.Dsp;
 namespace PipeDown.Audio;
 
 /// <summary>
-/// Manages low-latency 48 kHz WASAPI Shared Mode Capture -> VoiceIsolationProcessor -> Virtual Cable Render + Headphone Monitor + A/B Clip Playback.
-/// Includes Phase 3.3 IMMNotificationClient hot-plug resilience: if the preferred physical mic disconnects or sleeps,
-/// holds pure digital silence (0.0f) on CABLE Input (never falling back to an open webcam mic) and hot-reconnects automatically on wake/replug.
+/// Manages low-jitter 48 kHz WASAPI Shared Mode I/O decoupled from neural DSP inference:
+/// - Dedicated MMCSS "Pro Audio" WASAPI thread (zero inference blocking, event-driven hot-plug monitoring)
+/// - Dedicated background DSP/TSE worker thread connected by lock-guarded circular float rings
+/// - Configurable Smart Gaming Buffer (~60 ms shock absorber) or Low-Latency (~32 ms) with clickless fade recovery
+/// - IMMNotificationClient hot-plug supervision (holds pure 0.0f silence on CABLE Input when mic disconnects)
 /// </summary>
 public sealed class AudioEngine : IDisposable
 {
@@ -19,6 +21,8 @@ public sealed class AudioEngine : IDisposable
 
     private Thread? _workerThread;
     private volatile bool _running;
+    private volatile bool _gamingBufferMode = true;
+    private int _topologyDirtyFlag;
 
     private volatile string? _inputDeviceId;
     private volatile string? _inputDeviceName;
@@ -36,6 +40,12 @@ public sealed class AudioEngine : IDisposable
     public bool IsRunning => _running;
     public bool IsMicDisconnectedWaiting => _isMicDisconnectedWaiting;
     public string? ActiveInputDeviceId => _inputDeviceId;
+
+    public bool GamingBufferMode
+    {
+        get => _gamingBufferMode;
+        set => _gamingBufferMode = value;
+    }
 
     public bool MonitorEnabled
     {
@@ -56,6 +66,7 @@ public sealed class AudioEngine : IDisposable
 
     private void OnEndpointChanged(string deviceId, uint newState)
     {
+        Interlocked.Exchange(ref _topologyDirtyFlag, 1);
         _hotplugWakeEvent.Set();
         try { DeviceTopologyChanged?.Invoke(); } catch { }
     }
@@ -94,7 +105,7 @@ public sealed class AudioEngine : IDisposable
         _hotplugWakeEvent.Set();
         if (_workerThread is { IsAlive: true })
         {
-            _workerThread.Join(1000);
+            _workerThread.Join(1500);
         }
         _workerThread = null;
         _isMicDisconnectedWaiting = false;
@@ -114,6 +125,85 @@ public sealed class AudioEngine : IDisposable
     }
 
     public bool IsPlayingClip => _clipSamples != null;
+
+    private sealed class AudioSampleRing
+    {
+        private readonly float[] _buf;
+        private readonly object _lock = new();
+        private int _read;
+        private int _write;
+        private int _count;
+
+        public AudioSampleRing(int capacity = TargetSampleRate)
+        {
+            _buf = new float[capacity];
+        }
+
+        public int Count
+        {
+            get { lock (_lock) return _count; }
+        }
+
+        public void Write(ReadOnlySpan<float> src)
+        {
+            lock (_lock)
+            {
+                if (src.Length >= _buf.Length)
+                {
+                    src = src.Slice(src.Length - (_buf.Length - 1));
+                    _read = 0;
+                    _write = 0;
+                    _count = 0;
+                }
+
+                int overflow = (_count + src.Length) - _buf.Length;
+                if (overflow > 0)
+                {
+                    _read = (_read + overflow) % _buf.Length;
+                    _count -= overflow;
+                }
+
+                int first = Math.Min(src.Length, _buf.Length - _write);
+                src.Slice(0, first).CopyTo(_buf.AsSpan(_write, first));
+                int rem = src.Length - first;
+                if (rem > 0)
+                    src.Slice(first, rem).CopyTo(_buf.AsSpan(0, rem));
+
+                _write = (_write + src.Length) % _buf.Length;
+                _count += src.Length;
+            }
+        }
+
+        public int Read(Span<float> dst)
+        {
+            lock (_lock)
+            {
+                int n = Math.Min(dst.Length, _count);
+                if (n <= 0) return 0;
+
+                int first = Math.Min(n, _buf.Length - _read);
+                _buf.AsSpan(_read, first).CopyTo(dst.Slice(0, first));
+                int rem = n - first;
+                if (rem > 0)
+                    _buf.AsSpan(0, rem).CopyTo(dst.Slice(first, rem));
+
+                _read = (_read + n) % _buf.Length;
+                _count -= n;
+                return n;
+            }
+        }
+
+        public void TrimToCount(int targetCount)
+        {
+            lock (_lock)
+            {
+                if (_count <= targetCount) return;
+                int drop = _count - Math.Max(0, targetCount);
+                _read = (_read + drop) % _buf.Length;
+                _count -= drop;
+            }
+        }
+    }
 
     private sealed class WasapiRenderEndpoint : IDisposable
     {
@@ -140,7 +230,7 @@ public sealed class AudioEngine : IDisposable
             }
 
             uint flags = NativeMethods.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | NativeMethods.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            long bufferDurationHns = 30_0000; // 30 ms safety buffer
+            long bufferDurationHns = 150_0000; // 150 ms jitter-immune render buffer
 
             int channels = 2;
             if (!InitializeFloat48k(client, 2, flags, bufferDurationHns))
@@ -186,7 +276,7 @@ public sealed class AudioEngine : IDisposable
                 return true;
 
             int availableSpace = (int)BufferFrames - (int)padding;
-            int maxAllowedPadding = TargetSampleRate * 28 / 1000; // 28 ms cap prevents drift accumulation
+            int maxAllowedPadding = TargetSampleRate * 130 / 1000; // 130 ms cap prevents unbounded drift
             if ((int)padding > maxAllowedPadding)
                 return true;
 
@@ -243,65 +333,84 @@ public sealed class AudioEngine : IDisposable
     }
 
     /// <summary>
-    /// Outer hot-plug supervisor loop: runs active WASAPI capture when preferred mic is connected,
-    /// or enters clean silence-hold mode (feeding 0.0f to CABLE Input) if unplugged/sleeping until that mic returns.
+    /// Outer hot-plug supervisor loop with MMCSS "Pro Audio" priority:
+    /// runs decoupled WASAPI capture when preferred mic is connected, or holds pure 0.0f silence on CABLE Input when unplugged.
     /// </summary>
     private void SupervisorAudioLoop()
     {
-        float[] silence10Ms = new float[480]; // 10 ms @ 48 kHz
-
-        while (_running)
+        uint mmcssTaskIndex = 0;
+        IntPtr mmcssHandle = IntPtr.Zero;
+        try
         {
-            string? targetMicId = ResolveReconnectablePreferredMicId();
-            if (string.IsNullOrWhiteSpace(targetMicId))
+            mmcssHandle = NativeMethods.AvSetMmThreadCharacteristicsW("Pro Audio", ref mmcssTaskIndex);
+            if (mmcssHandle != IntPtr.Zero)
+                NativeMethods.AvSetMmThreadPriority(mmcssHandle, NativeMethods.AVRT_PRIORITY_CRITICAL);
+        }
+        catch { }
+
+        float[] silence10Ms = new float[480];
+
+        try
+        {
+            while (_running)
             {
-                // Preferred physical mic is unplugged or asleep -> hold pure silence on CABLE Input, never fall back to webcam!
-                _isMicDisconnectedWaiting = true;
-                ActiveError = null;
-                _processor.ReportDisconnectedSilenceState();
-
-                WasapiRenderEndpoint? silentCable = null;
-                try
+                string? targetMicId = ResolveReconnectablePreferredMicId();
+                if (string.IsNullOrWhiteSpace(targetMicId))
                 {
-                    if (!string.IsNullOrWhiteSpace(_outputCableDeviceId))
-                        silentCable = WasapiRenderEndpoint.Open(_outputCableDeviceId);
+                    _isMicDisconnectedWaiting = true;
+                    ActiveError = null;
+                    _processor.ReportDisconnectedSilenceState();
 
-                    while (_running)
+                    WasapiRenderEndpoint? silentCable = null;
+                    try
                     {
-                        silentCable?.WriteMonoSamples(silence10Ms);
-                        if (_hotplugWakeEvent.WaitOne(10))
+                        if (!string.IsNullOrWhiteSpace(_outputCableDeviceId))
+                            silentCable = WasapiRenderEndpoint.Open(_outputCableDeviceId);
+
+                        while (_running)
                         {
-                            if (!string.IsNullOrWhiteSpace(ResolveReconnectablePreferredMicId()))
-                                break;
-                        }
-                        else if (Environment.TickCount64 % 500 < 15)
-                        {
-                            if (!string.IsNullOrWhiteSpace(ResolveReconnectablePreferredMicId()))
-                                break;
+                            silentCable?.WriteMonoSamples(silence10Ms);
+                            if (_hotplugWakeEvent.WaitOne(10))
+                            {
+                                if (!string.IsNullOrWhiteSpace(ResolveReconnectablePreferredMicId()))
+                                    break;
+                            }
+                            else if (Environment.TickCount64 % 500 < 15)
+                            {
+                                if (!string.IsNullOrWhiteSpace(ResolveReconnectablePreferredMicId()))
+                                    break;
+                            }
                         }
                     }
+                    finally
+                    {
+                        silentCable?.Dispose();
+                    }
+
+                    continue;
                 }
-                finally
+
+                _inputDeviceId = targetMicId;
+                _isMicDisconnectedWaiting = false;
+                ActiveError = null;
+
+                bool disconnectedDuringStream = RunActiveCaptureSession(targetMicId);
+                if (_running && disconnectedDuringStream)
                 {
-                    silentCable?.Dispose();
+                    _isMicDisconnectedWaiting = true;
+                    Thread.Sleep(50);
                 }
-
-                continue;
+                else if (_running)
+                {
+                    break;
+                }
             }
-
-            _inputDeviceId = targetMicId;
-            _isMicDisconnectedWaiting = false;
-            ActiveError = null;
-
-            bool disconnectedDuringStream = RunActiveCaptureSession(targetMicId);
-            if (_running && disconnectedDuringStream)
+        }
+        finally
+        {
+            if (mmcssHandle != IntPtr.Zero)
             {
-                _isMicDisconnectedWaiting = true;
-                Thread.Sleep(50);
-            }
-            else if (_running)
-            {
-                break;
+                try { NativeMethods.AvRevertMmThreadCharacteristics(mmcssHandle); } catch { }
             }
         }
     }
@@ -312,7 +421,6 @@ public sealed class AudioEngine : IDisposable
         if (!string.IsNullOrWhiteSpace(prefId) && AudioDeviceManager.IsActiveDevicePresent(prefId))
             return prefId;
 
-        // If Windows re-enumerated the same USB headset/mic on a different USB port, match by exact hardware friendly name (never a virtual cable or different mic!)
         string? prefName = _inputDeviceName;
         if (!string.IsNullOrWhiteSpace(prefName))
         {
@@ -337,11 +445,17 @@ public sealed class AudioEngine : IDisposable
         WasapiRenderEndpoint? monitorEndpoint = null;
         bool monitorEndpointActive = false;
 
+        var capRing = new AudioSampleRing(TargetSampleRate);
+        var renderRing = new AudioSampleRing(TargetSampleRate);
+        using var dspWakeEvent = new AutoResetEvent(false);
+        int sessionActive = 1;
+        Thread? dspWorkerThread = null;
+
         try
         {
             capDevice = AudioDeviceManager.GetNativeDeviceById(activeMicId);
             if (capDevice == null)
-                return true; // Device disappeared right before open -> enter silence-hold
+                return true;
 
             Guid iidClient = WasapiGuids.IID_IAudioClient;
             if (capDevice.Activate(ref iidClient, NativeMethods.CLSCTX_ALL, IntPtr.Zero, out object clientObj) != 0 ||
@@ -356,7 +470,7 @@ public sealed class AudioEngine : IDisposable
                             | NativeMethods.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                             | NativeMethods.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
-            long capBufferHns = 20_0000; // 20 ms low-latency shared capture buffer
+            long capBufferHns = 100_0000; // 100 ms shared capture buffer absorbs OS/game stalls
             int capChannels = 1;
             if (!InitializeFloat48k(capClient, 1, capFlags, capBufferHns))
             {
@@ -401,15 +515,61 @@ public sealed class AudioEngine : IDisposable
             if (capClient.Start() != 0)
                 return true;
 
+            // Dedicated DSP + ONNX inference worker thread so heavy DX12/GPU frames never stall WASAPI packet draining
+            dspWorkerThread = new Thread(() =>
+            {
+                const int hop = 256;
+                float[] dspIn = new float[hop];
+                float[] dspOut = new float[hop];
+                int cpuCores = Math.Max(1, Environment.ProcessorCount);
+                long windowStartStamp = Stopwatch.GetTimestamp();
+                long dspTicksAccum = 0;
+                float measuredCpuPercent = 0.25f;
+
+                while (Volatile.Read(ref sessionActive) == 1 && _running)
+                {
+                    dspWakeEvent.WaitOne(8);
+                    while (Volatile.Read(ref sessionActive) == 1 && _running && capRing.Count >= hop)
+                    {
+                        int read = capRing.Read(dspIn);
+                        if (read <= 0) break;
+
+                        float cushionMs = _gamingBufferMode ? 60.0f : 32.0f;
+                        long t0 = Stopwatch.GetTimestamp();
+                        _processor.Process(dspIn.AsSpan(0, read), dspOut.AsSpan(0, read), measuredCpuPercent, 10.0f + cushionMs);
+                        long t1 = Stopwatch.GetTimestamp();
+                        dspTicksAccum += (t1 - t0);
+
+                        renderRing.Write(dspOut.AsSpan(0, read));
+
+                        long wallElapsed = t1 - windowStartStamp;
+                        if (wallElapsed >= Stopwatch.Frequency / 2)
+                        {
+                            float rawCpu = (float)((double)dspTicksAccum / (wallElapsed * cpuCores) * 100.0);
+                            measuredCpuPercent = Math.Clamp(rawCpu, 0.05f, 99f);
+                            dspTicksAccum = 0;
+                            windowStartStamp = t1;
+                        }
+                    }
+                }
+            })
+            {
+                Name = "PipeDown-DSP-Worker",
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal
+            };
+            dspWorkerThread.SetApartmentState(ApartmentState.MTA);
+            dspWorkerThread.Start();
+
             float[] monoIn = new float[4096];
             float[] monoOut = new float[4096];
             float[] clipMix = new float[4096];
 
-            int cpuCores = Math.Max(1, Environment.ProcessorCount);
-            long windowStartStamp = Stopwatch.GetTimestamp();
-            long dspTicksAccum = 0;
-            float measuredCpuPercent = 0.15f;
-            const float baseWasapiLatencyMs = 10.0f;
+            bool primed = false;
+            bool needFadeIn = false;
+            long lastPresenceCheckStamp = Stopwatch.GetTimestamp();
+            long oneSecondTicks = Stopwatch.Frequency;
+            Interlocked.Exchange(ref _topologyDirtyFlag, 0);
 
             while (_running)
             {
@@ -418,8 +578,13 @@ public sealed class AudioEngine : IDisposable
                 else
                     Thread.Sleep(4);
 
-                if (!AudioDeviceManager.IsActiveDevicePresent(activeMicId))
-                    return true; // Unplugged!
+                long nowStamp = Stopwatch.GetTimestamp();
+                if (Interlocked.Exchange(ref _topologyDirtyFlag, 0) != 0 || (nowStamp - lastPresenceCheckStamp) >= oneSecondTicks)
+                {
+                    lastPresenceCheckStamp = nowStamp;
+                    if (!AudioDeviceManager.IsActiveDevicePresent(activeMicId))
+                        return true;
+                }
 
                 bool needMonitor = _monitorEnabled || _clipSamples != null;
                 if (needMonitor && !monitorEndpointActive && !string.IsNullOrWhiteSpace(_monitorDeviceId))
@@ -442,7 +607,7 @@ public sealed class AudioEngine : IDisposable
                         hrNext == NativeMethods.AUDCLNT_E_RESOURCES_INVALIDATED ||
                         hrNext == NativeMethods.AUDCLNT_E_SERVICE_NOT_RUNNING)
                     {
-                        return true; // USB/wireless mic disconnected -> supervisor enters silence-hold
+                        return true;
                     }
 
                     if (hrNext != 0 || packetFrames == 0)
@@ -482,23 +647,56 @@ public sealed class AudioEngine : IDisposable
 
                     capService.ReleaseBuffer(framesRead);
 
-                    long t0 = Stopwatch.GetTimestamp();
-                    _processor.Process(monoIn.AsSpan(0, frames), monoOut.AsSpan(0, frames), measuredCpuPercent, baseWasapiLatencyMs);
-                    long t1 = Stopwatch.GetTimestamp();
-                    dspTicksAccum += (t1 - t0);
+                    // Push raw captured samples to DSP worker immediately without blocking WASAPI
+                    capRing.Write(monoIn.AsSpan(0, frames));
+                    dspWakeEvent.Set();
 
-                    long wallElapsed = t1 - windowStartStamp;
-                    if (wallElapsed >= Stopwatch.Frequency / 2)
+                    int targetCushion = _gamingBufferMode ? 2880 : 1536; // 60 ms Smart Gaming Buffer vs 32 ms Low-Latency
+                    int available = renderRing.Count;
+
+                    if (!primed)
                     {
-                        float rawCpu = (float)((double)dspTicksAccum / (wallElapsed * cpuCores) * 100.0);
-                        measuredCpuPercent = Math.Clamp(rawCpu, 0.05f, 99f);
-                        dspTicksAccum = 0;
-                        windowStartStamp = t1;
+                        if (available >= targetCushion)
+                        {
+                            primed = true;
+                            needFadeIn = true;
+                        }
+                        else
+                        {
+                            Array.Clear(monoOut, 0, frames);
+                        }
+                    }
+
+                    if (primed)
+                    {
+                        if (available > targetCushion + 3360)
+                        {
+                            renderRing.TrimToCount(targetCushion + 768);
+                            needFadeIn = true;
+                        }
+
+                        int got = renderRing.Read(monoOut.AsSpan(0, frames));
+                        if (got < frames)
+                        {
+                            // Smooth fade-out on underrun tail so momentary stalls never click
+                            int fadeLen = Math.Min(96, got);
+                            for (int k = 0; k < fadeLen; k++)
+                                monoOut[got - fadeLen + k] *= 1f - (float)(k + 1) / fadeLen;
+                            Array.Clear(monoOut, got, frames - got);
+                            primed = false;
+                            needFadeIn = true;
+                        }
+                        else if (needFadeIn)
+                        {
+                            int fadeLen = Math.Min(96, frames);
+                            for (int k = 0; k < fadeLen; k++)
+                                monoOut[k] *= (float)(k + 1) / fadeLen;
+                            needFadeIn = false;
+                        }
                     }
 
                     if (cableEndpoint != null && !cableEndpoint.WriteMonoSamples(monoOut.AsSpan(0, frames)))
                     {
-                        // Virtual cable endpoint reset -> reopen lazily
                         cableEndpoint.Dispose();
                         cableEndpoint = WasapiRenderEndpoint.Open(_outputCableDeviceId);
                     }
@@ -548,7 +746,7 @@ public sealed class AudioEngine : IDisposable
         }
         catch (COMException)
         {
-            return true; // Device invalidated mid-call -> recover via silence-hold supervisor
+            return true;
         }
         catch (Exception ex)
         {
@@ -557,6 +755,11 @@ public sealed class AudioEngine : IDisposable
         }
         finally
         {
+            Volatile.Write(ref sessionActive, 0);
+            dspWakeEvent.Set();
+            if (dspWorkerThread is { IsAlive: true })
+                dspWorkerThread.Join(1200);
+
             try { capClient?.Stop(); } catch { }
             cableEndpoint?.Dispose();
             monitorEndpoint?.Dispose();

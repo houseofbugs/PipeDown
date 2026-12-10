@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
@@ -86,6 +87,10 @@ public sealed class VoxLockTseEngine : IDisposable
     private DenseTensor<float>? _enrollNTensor;
     private DenseTensor<float>? _kTensor;
     private DenseTensor<float>? _vTensor;
+    private NamedOnnxValue? _enrollNValue;
+    private NamedOnnxValue? _kValue;
+    private NamedOnnxValue? _vValue;
+    private readonly List<NamedOnnxValue> _stepInputs = new(6);
     private float[] _hState = [];
     private float[] _cState = [];
 
@@ -107,6 +112,10 @@ public sealed class VoxLockTseEngine : IDisposable
     public float LastTargetSpeechRatio => _smoothedPresenceRatio;
     public string ActiveProvider => _activeProvider;
     public string ModelDiagnostics { get; private set; } = "";
+    public float LastStepInferenceMs { get; private set; }
+    public float AvgStepInferenceMs { get; private set; }
+    public int ConsecutiveOverruns { get; private set; }
+    public bool IsRunningOnDirectMl => _activeProvider.StartsWith("DirectML", StringComparison.OrdinalIgnoreCase);
 
     public VoxLockTseEngine(InferenceDeviceMode preferredMode = InferenceDeviceMode.DirectMlGpu)
     {
@@ -130,6 +139,12 @@ public sealed class VoxLockTseEngine : IDisposable
         lock (_streamLock)
         {
             _hasEnrollment = false;
+            _enrollNValue = null;
+            _kValue = null;
+            _vValue = null;
+            LastStepInferenceMs = 0f;
+            AvgStepInferenceMs = 0f;
+            ConsecutiveOverruns = 0;
             _enrollSession?.Dispose();
             _chunkSession?.Dispose();
             _enrollSession = null;
@@ -151,11 +166,11 @@ public sealed class VoxLockTseEngine : IDisposable
             {
                 try
                 {
-                    using var soDmlEnroll = CreateSessionOptions(useDirectMl: true, lockChunkDims: false);
-                    using var soDmlChunk = CreateSessionOptions(useDirectMl: true, lockChunkDims: true);
+                    using var soDmlEnroll = CreateSessionOptions(useDirectMl: true, lockChunkDims: false, out _);
+                    using var soDmlChunk = CreateSessionOptions(useDirectMl: true, lockChunkDims: true, out string dmlModeLabel);
                     _enrollSession = new InferenceSession(enrollPath, soDmlEnroll);
                     _chunkSession = new InferenceSession(chunkPath, soDmlChunk);
-                    _activeProvider = "DirectML GPU (FP16 Tensor)";
+                    _activeProvider = dmlModeLabel;
                     loaded = true;
                 }
                 catch
@@ -171,11 +186,11 @@ public sealed class VoxLockTseEngine : IDisposable
             {
                 try
                 {
-                    using var soCpuEnroll = CreateSessionOptions(useDirectMl: false, lockChunkDims: false);
-                    using var soCpuChunk = CreateSessionOptions(useDirectMl: false, lockChunkDims: true);
+                    using var soCpuEnroll = CreateSessionOptions(useDirectMl: false, lockChunkDims: false, out _);
+                    using var soCpuChunk = CreateSessionOptions(useDirectMl: false, lockChunkDims: true, out string cpuLabel);
                     _enrollSession = new InferenceSession(enrollPath, soCpuEnroll);
                     _chunkSession = new InferenceSession(chunkPath, soCpuChunk);
-                    _activeProvider = "CPU (AVX2)";
+                    _activeProvider = cpuLabel;
                     loaded = true;
                 }
                 catch (Exception ex)
@@ -204,7 +219,7 @@ public sealed class VoxLockTseEngine : IDisposable
         }
     }
 
-    private static SessionOptions CreateSessionOptions(bool useDirectMl, bool lockChunkDims)
+    private static SessionOptions CreateSessionOptions(bool useDirectMl, bool lockChunkDims, out string providerLabel)
     {
         var so = new SessionOptions
         {
@@ -222,13 +237,22 @@ public sealed class VoxLockTseEngine : IDisposable
         if (useDirectMl)
         {
             so.EnableMemoryPattern = false;
-            so.AppendExecutionProvider_DML(0);
+            if (DirectMlComputeQueue.TryAppendHighPriorityComputeDirectMl(so, out string computeLabel))
+            {
+                providerLabel = computeLabel;
+            }
+            else
+            {
+                so.AppendExecutionProvider_DML(0);
+                providerLabel = "DirectML GPU (Standard)";
+            }
         }
         else
         {
             so.IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
             so.InterOpNumThreads = 1;
             so.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+            providerLabel = "CPU (AVX2)";
         }
 
         return so;
@@ -393,6 +417,9 @@ public sealed class VoxLockTseEngine : IDisposable
             _enrollNTensor = null;
             _kTensor = null;
             _vTensor = null;
+            _enrollNValue = null;
+            _kValue = null;
+            _vValue = null;
             return;
         }
 
@@ -410,6 +437,9 @@ public sealed class VoxLockTseEngine : IDisposable
         _enrollNTensor = new DenseTensor<float>((float[])enrollment.EnrollNData.Clone(), enrollment.EnrollNShape);
         _kTensor = new DenseTensor<float>((float[])enrollment.KData.Clone(), enrollment.KShape);
         _vTensor = new DenseTensor<float>((float[])enrollment.VData.Clone(), enrollment.VShape);
+        _enrollNValue = NamedOnnxValue.CreateFromTensor("enroll_n", _enrollNTensor);
+        _kValue = NamedOnnxValue.CreateFromTensor("k", _kTensor);
+        _vValue = NamedOnnxValue.CreateFromTensor("v", _vTensor);
 
         Array.Clear(_hState, 0, _hState.Length);
         Array.Clear(_cState, 0, _cState.Length);
@@ -418,6 +448,9 @@ public sealed class VoxLockTseEngine : IDisposable
 
         WarmStartLstmLocked(enrollment.WarmupVoice16k);
         ResetOverlapAddBuffers();
+        ConsecutiveOverruns = 0;
+        AvgStepInferenceMs = 0f;
+        LastStepInferenceMs = 0f;
     }
 
     private void ResetOverlapAddBuffers()
@@ -667,13 +700,13 @@ public sealed class VoxLockTseEngine : IDisposable
 
     private void RunStep16kLocked(ReadOnlySpan<float> newStep16k, Span<float> isolatedStep16k)
     {
-        if (_chunkSession == null || _enrollNTensor == null || _kTensor == null || _vTensor == null)
+        if (_chunkSession == null || _enrollNValue == null || _kValue == null || _vValue == null)
         {
             newStep16k.CopyTo(isolatedStep16k);
             return;
         }
 
-        // Shift last Overlap16k (384) samples to index 0, append Step16k (256) new samples = 640 samples (K=2 frames at HOP=128)
+        // Shift last Overlap16k (384) samples to index 0, append Step16k new samples = WavInputLen16k
         Array.Copy(_stftHistory16k, Step16k, _stftHistory16k, 0, Overlap16k);
         newStep16k.CopyTo(_stftHistory16k.AsSpan(Overlap16k, Step16k));
 
@@ -681,34 +714,68 @@ public sealed class VoxLockTseEngine : IDisposable
         var hTensor = new DenseTensor<float>(_hState, _lstmStateShape);
         var cTensor = new DenseTensor<float>(_cState, _lstmStateShape);
 
-        var inputs = new List<NamedOnnxValue>(6)
+        _stepInputs.Clear();
+        _stepInputs.Add(NamedOnnxValue.CreateFromTensor("wav", wavTensor));
+        _stepInputs.Add(_enrollNValue);
+        _stepInputs.Add(_kValue);
+        _stepInputs.Add(_vValue);
+        _stepInputs.Add(NamedOnnxValue.CreateFromTensor("h", hTensor));
+        _stepInputs.Add(NamedOnnxValue.CreateFromTensor("c", cTensor));
+
+        long t0 = Stopwatch.GetTimestamp();
+        using var outputs = _chunkSession.Run(_stepInputs);
+
+        Tensor<float>? framesTensor = null;
+        Tensor<float>? hOutTensor = null;
+        Tensor<float>? cOutTensor = null;
+        foreach (var o in outputs)
         {
-            NamedOnnxValue.CreateFromTensor("wav", wavTensor),
-            NamedOnnxValue.CreateFromTensor("enroll_n", _enrollNTensor),
-            NamedOnnxValue.CreateFromTensor("k", _kTensor),
-            NamedOnnxValue.CreateFromTensor("v", _vTensor),
-            NamedOnnxValue.CreateFromTensor("h", hTensor),
-            NamedOnnxValue.CreateFromTensor("c", cTensor)
-        };
-
-        using var outputs = _chunkSession.Run(inputs);
-        var framesTensor = outputs.First(o => o.Name == "frames").AsTensor<float>();
-        var hOut = outputs.First(o => o.Name == "h_out").AsEnumerable<float>();
-        var cOut = outputs.First(o => o.Name == "c_out").AsEnumerable<float>();
-
-        int idx = 0;
-        foreach (float v in hOut) _hState[idx++] = v;
-        idx = 0;
-        foreach (float v in cOut) _cState[idx++] = v;
-
-        // Overlap-add K=2 frames (length Nfft=512) at offsets 0 and 128 (Hop16k)
-        for (int j = 0; j < FramesPerInference; j++)
-        {
-            int olaOffset = j * Hop16k;
-            for (int n = 0; n < Nfft; n++)
+            switch (o.Name)
             {
-                _olaBuf16k[olaOffset + n] += framesTensor[0, j, n];
-                _envBuf16k[olaOffset + n] += _win2[n];
+                case "frames": framesTensor = o.AsTensor<float>(); break;
+                case "h_out": hOutTensor = o.AsTensor<float>(); break;
+                case "c_out": cOutTensor = o.AsTensor<float>(); break;
+            }
+        }
+
+        if (hOutTensor is DenseTensor<float> hDense && hDense.Length == _hState.Length)
+            hDense.Buffer.Span.CopyTo(_hState);
+        else if (hOutTensor != null)
+        {
+            int idx = 0;
+            foreach (float v in hOutTensor) _hState[idx++] = v;
+        }
+
+        if (cOutTensor is DenseTensor<float> cDense && cDense.Length == _cState.Length)
+            cDense.Buffer.Span.CopyTo(_cState);
+        else if (cOutTensor != null)
+        {
+            int idx = 0;
+            foreach (float v in cOutTensor) _cState[idx++] = v;
+        }
+
+        double stepMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+        LastStepInferenceMs = (float)stepMs;
+        AvgStepInferenceMs = AvgStepInferenceMs <= 0f ? (float)stepMs : AvgStepInferenceMs * 0.85f + (float)stepMs * 0.15f;
+        if (IsRunningOnDirectMl)
+        {
+            if (stepMs > 27.5)
+                ConsecutiveOverruns++;
+            else if (ConsecutiveOverruns > 0)
+                ConsecutiveOverruns--;
+        }
+
+        if (framesTensor != null)
+        {
+            // Overlap-add K=FramesPerInference frames (length Nfft=512) at stride Hop16k
+            for (int j = 0; j < FramesPerInference; j++)
+            {
+                int olaOffset = j * Hop16k;
+                for (int n = 0; n < Nfft; n++)
+                {
+                    _olaBuf16k[olaOffset + n] += framesTensor[0, j, n];
+                    _envBuf16k[olaOffset + n] += _win2[n];
+                }
             }
         }
 

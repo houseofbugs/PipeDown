@@ -25,6 +25,8 @@ public struct RealtimeTelemetry
     public bool IsRnNoiseActive;
     public float CpuUsagePercent;
     public float LatencyMs;
+    public float InferenceMs;
+    public bool IsAutoGpuFallbackActive;
 }
 
 /// <summary>
@@ -87,6 +89,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
     private int _abMaxSamples;
 
     private RealtimeTelemetry _telemetry;
+    private int _failoverInProgress;
 
     public RealtimeTelemetry Telemetry => _telemetry;
     public VoxLockTseEngine TseEngine => _tseEngine;
@@ -97,6 +100,8 @@ public sealed class VoiceIsolationProcessor : IDisposable
     public EnrollmentRole ActiveEnrollmentRole => _activeEnrollmentRole;
     public float EnrollmentElapsedSeconds => _enrollWritePos / (float)SampleRate;
     public float EnrollmentDurationSeconds => _enrollTargetSamples / (float)SampleRate;
+    public bool IsAutoGpuFallbackActive { get; private set; }
+    public event Action<string>? AutoFailoverTriggered;
 
     public float EnrollmentProgress
     {
@@ -118,8 +123,9 @@ public sealed class VoiceIsolationProcessor : IDisposable
         _telemetry.SuppressedPeakDb = -65f;
     }
 
-    public void SwitchInferenceDevice(InferenceDeviceMode mode)
+    public void SwitchInferenceDevice(InferenceDeviceMode mode, bool isAutoFallback = false)
     {
+        IsAutoGpuFallbackActive = isAutoFallback;
         _tseEngine.ReloadSessions(mode, _targetTseEnrollment);
         _camEncoder.ReloadSession(mode);
     }
@@ -406,6 +412,29 @@ public sealed class VoiceIsolationProcessor : IDisposable
                 settings.UseHardMaxMask,
                 _dualGate.CurrentAirDuckFactor,
                 _camEncoder);
+
+            if (settings.AutoGpuFailover &&
+                _tseEngine.IsRunningOnDirectMl &&
+                !IsAutoGpuFallbackActive &&
+                _tseEngine.ConsecutiveOverruns >= 45)
+            {
+                if (Interlocked.CompareExchange(ref _failoverInProgress, 1, 0) == 0)
+                {
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            SwitchInferenceDevice(InferenceDeviceMode.Cpu, isAutoFallback: true);
+                            AutoFailoverTriggered?.Invoke("GPU saturated by game — switched to CPU (AVX2) for smooth audio");
+                        }
+                        catch { }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _failoverInProgress, 0);
+                        }
+                    });
+                }
+            }
         }
         else
         {
@@ -561,7 +590,9 @@ public sealed class VoiceIsolationProcessor : IDisposable
             IsNeuralTseActive = tseRunning,
             IsRnNoiseActive = rnRunning,
             CpuUsagePercent = cpuLoadPercent,
-            LatencyMs = baseLatencyMs + (tseRunning ? 32f : 0f) + 16f + (rnRunning ? 10f : 0f)
+            LatencyMs = baseLatencyMs + (tseRunning ? 32f : 0f) + 16f + (rnRunning ? 10f : 0f),
+            InferenceMs = _tseEngine.AvgStepInferenceMs,
+            IsAutoGpuFallbackActive = IsAutoGpuFallbackActive
         };
     }
 

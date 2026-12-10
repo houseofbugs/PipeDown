@@ -4,6 +4,14 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $root = Split-Path -Parent $PSScriptRoot
+[xml]$csprojXml = Get-Content (Join-Path $root 'PipeDown.csproj')
+$appVersion = ($csprojXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1).Trim()
+if (-not $appVersion) { throw "Could not determine <Version> from PipeDown.csproj" }
+$instProgText = Get-Content (Join-Path $PSScriptRoot 'InstallerProgram.cs') -Raw
+if ($instProgText -notmatch "AppVersion\s*=\s*""$([regex]::Escape($appVersion))""") {
+    throw "Version mismatch: PipeDown.csproj is $appVersion, update InstallerProgram.cs AppVersion to match!"
+}
+Write-Host "Building PipeDown v$appVersion deliverables..."
 $instDir = $PSScriptRoot
 $distDir = Join-Path $root 'dist'
 $portableDir = Join-Path $distDir 'PipeDown-Portable-win-x64'

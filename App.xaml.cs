@@ -199,18 +199,31 @@ public partial class App : System.Windows.Application
             var renders = AudioDeviceManager.GetRenderDevices();
             Log($"[PipeDown Check] Capture devices: {captures.Count}, Render devices: {renders.Count}");
 
-            // 1. Verify VB-Cable strict HTTPS domain pinning & PipeDown virtual endpoint keyword recognition
+            // 1. Verify VB-Cable + GitHubUpdater strict HTTPS domain pinning & SHA-256 verification
             if (!VbCableInstaller.IsPinnedOfficialDownloadUrl("https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip") ||
                 VbCableInstaller.IsPinnedOfficialDownloadUrl("http://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip") ||
                 VbCableInstaller.IsPinnedOfficialDownloadUrl("https://evil.example.com/VBCABLE_Driver_Pack46.zip") ||
+                !GitHubUpdater.IsAllowedGitHubDownloadUrl("https://github.com/houseofbugs/PipeDown/releases/download/v1.1.0/PipeDown_Setup.exe") ||
+                GitHubUpdater.IsAllowedGitHubDownloadUrl("http://github.com/houseofbugs/PipeDown/releases/download/v1.1.0/PipeDown_Setup.exe") ||
+                GitHubUpdater.IsAllowedGitHubDownloadUrl("https://evil.example.com/PipeDown_Setup.exe") ||
                 !AudioDeviceManager.IsVirtualDeviceName(AudioDeviceManager.PipeDownMicName) ||
                 !AudioDeviceManager.IsVirtualDeviceName(AudioDeviceManager.PipeDownInternalSinkName))
             {
-                Log("[PipeDown Check] FAILED: VbCableInstaller URL pinning or PipeDown virtual device detection failed!");
+                Log("[PipeDown Check] FAILED: Domain pinning or PipeDown virtual device detection failed!");
                 File.WriteAllText(reportPath, log.ToString());
                 return 4;
             }
-            Log("[PipeDown Check] VB-Cable HTTPS domain pinning & clear virtual device naming checks verified OK.");
+            byte[] shaSample = System.Text.Encoding.UTF8.GetBytes("PipeDown-Sha256-Test");
+            string expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(shaSample)).ToLowerInvariant();
+            string manifestSample = $"{expectedHash}  PipeDown_Setup.exe\n";
+            if (!GitHubUpdater.TryExtractExpectedSha256(manifestSample, "PipeDown_Setup.exe", out string parsedHash) ||
+                !GitHubUpdater.VerifySha256Hex(parsedHash, shaSample))
+            {
+                Log("[PipeDown Check] FAILED: GitHubUpdater SHA256SUMS parser or digest verification failed!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 4;
+            }
+            Log("[PipeDown Check] VB-Cable & GitHubUpdater HTTPS domain pinning + SHA-256 checks verified OK.");
 
             // 2. Verify lazy GlobalHotkeyManager Raw Input registration
             using (var hkMgr = new GlobalHotkeyManager())
@@ -348,7 +361,7 @@ public partial class App : System.Windows.Application
             long elapsedTicks = Stopwatch.GetTimestamp() - t0;
             double wallMs = elapsedTicks * 1000.0 / Stopwatch.Frequency;
             double rtf = wallMs / 1000.0;
-            Log($"[PipeDown Check] 1000 ms Full Muzzle (VoxLock v2 FP16 + RNNoise + DualGate) took {wallMs:F2} ms wall time (RTF={rtf:F4})");
+            Log($"[PipeDown Check] 1000 ms Full Muzzle ({proc.TseEngine.ActiveProvider}, AvgStep={proc.TseEngine.AvgStepInferenceMs:F2} ms) took {wallMs:F2} ms wall time (RTF={rtf:F4})");
 
             // Test DualSpeakerGate hard -inf dB single-talk clamp directly
             var gateTest = new DualSpeakerGate();
