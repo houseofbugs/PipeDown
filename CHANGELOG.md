@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.5 — New Cyber Mute-Drop Gaming Brand Icon
+
+- **Cyber Mute-Drop Waveform Brand Identity ([Assets/PipeDown_Logo.png](Assets/PipeDown_Logo.png), [PipeDown.ico](PipeDown.ico), [Assets/PipeDown.ico](Assets/PipeDown.ico)):**
+  - Updated **PipeDown** everywhere with a sharp neon violet-to-cyan gaming equalizer-and-drop badge (`512×512` transparent RGBA PNG + multi-resolution `16×16` / `32×32` / `48×48` / `256×256` Windows `.ico`).
+  - Applied consistently across the main title bar, About page, Onboarding Welcome card, Windows taskbar/Alt-Tab icon, Active/Muted System Tray icons, Desktop & Start Menu shortcuts, single-file `PipeDown_Setup.exe` / `Uninstall.exe`, and `README.md`.
+
 ## v1.1.4 — Buttery VU Meters, Dynamic-Island Pill Crossfade, Voice Tone Presets & 4-Band Custom EQ
 
 - **Smooth VU Meter Ballistics & Dynamic-Island Status Pill:**

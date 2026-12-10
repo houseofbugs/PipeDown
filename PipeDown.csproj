@@ -14,9 +14,9 @@
     <ApplicationIcon>PipeDown.ico</ApplicationIcon>
     <RollForward>Major</RollForward>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>1.1.4</Version>
-    <AssemblyVersion>1.1.4.0</AssemblyVersion>
-    <FileVersion>1.1.4.0</FileVersion>
+    <Version>1.1.5</Version>
+    <AssemblyVersion>1.1.5.0</AssemblyVersion>
+    <FileVersion>1.1.5.0</FileVersion>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <Product>PipeDown</Product>
     <Company>PipeDown</Company>

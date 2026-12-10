@@ -187,7 +187,7 @@ public partial class MainWindow : Window
 
         try { Icon = TrayIconBuilder.CreateWindowIcon(); } catch { }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 4, 0);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 5, 0);
         SystemVersionFooterText.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Safe Mic Recovery On";
         LblUpdateStatus.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Up to date";
         AboutVersionText.Text = $"Version {ver.Major}.{ver.Minor}.{ver.Build}";

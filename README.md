@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.4-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.4" />
+    <img src="https://img.shields.io/badge/Release-v1.1.5-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.5" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -24,9 +24,9 @@
 
 ---
 
-## Download PipeDown v1.1.4
+## Download PipeDown v1.1.5
 
-**[Download Latest Release (`v1.1.4`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.1.5`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |
