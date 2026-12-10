@@ -98,6 +98,50 @@ public partial class MainWindow : Window
     private readonly List<Border> _vizBars = new(VisualizerBarCount);
     private readonly double[] _vizHeights = new double[VisualizerBarCount];
     private double _vizPhase;
+    private double _vizSmoothedDrive;
+
+    // Zero-GC mutable brushes for silky 30 FPS color crossfades (pill, visualizer, and Clean Voice bar)
+    private readonly SolidColorBrush _pillAccentBrush = new(AppleMuted);
+    private readonly SolidColorBrush _pillBgBrush = new(System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+    private readonly SolidColorBrush _pillBorderBrush = new(System.Windows.Media.Color.FromArgb(72, 142, 142, 147));
+    private readonly SolidColorBrush _vizSharedBarBrush = new(AppleIdleBar);
+    private readonly SolidColorBrush _homeOutMeterBrush = new(AppleGreen);
+
+    // Smooth VU meter ballistics & ~1.0s calm word hold state
+    private double _smoothInFrac;
+    private double _smoothOutFrac;
+    private double _smoothInDb = -70.0;
+    private double _smoothOutDb = -70.0;
+    private double _smoothTargetSim;
+    private double _smoothBlockedSim;
+    private int _inPeakHoldTicks;
+    private int _outPeakHoldTicks;
+    private int _inActiveOnsetTicks;
+    private int _outActiveOnsetTicks;
+    private int _homeInputHoldTicks;
+    private int _homeOutputHoldTicks;
+    private bool _homeInputActive;
+    private bool _homeOutputActive;
+    private int _calTextThrottleTicks;
+
+    // Top-left status pill conversation stabilizer (~1.2s hold) & ~250 ms text/color crossfade
+    private LiveSpeakerStatus _stabilizedSpeakerStatus = LiveSpeakerStatus.Idle;
+    private int _onsetTargetTicks;
+    private int _onsetBothTicks;
+    private int _onsetBlockedTicks;
+    private int _speechHoldTicks;
+    private int _bothHoldTicks;
+    private int _blockedHoldTicks;
+
+    private string _displayedPillText = "Quiet";
+    private string _targetPillText = "Quiet";
+    private double _pillTextOpacity = 1.0;
+    private string _displayedGateCaption = "Filtering On";
+    private string _targetGateCaption = "Filtering On";
+    private double _gateCaptionOpacity = 1.0;
+    private System.Windows.Media.Color _targetPillAccentColor = AppleMuted;
+    private System.Windows.Media.Color _targetPillBgColor = System.Windows.Media.Color.FromArgb(34, 142, 142, 147);
+    private System.Windows.Media.Color _targetPillBorderColor = System.Windows.Media.Color.FromArgb(72, 142, 142, 147);
 
     private int _wizardStep = 1;
     private int _targetPromptIndex;
@@ -129,6 +173,7 @@ public partial class MainWindow : Window
         _startupRecoveryMessage = startupRecoveryMessage;
         InitializeComponent();
         InitializeVoiceVisualizer();
+        InitializeSmoothDynamicBrushes();
 
         double workW = SystemParameters.WorkArea.Width;
         double workH = SystemParameters.WorkArea.Height;
@@ -142,7 +187,7 @@ public partial class MainWindow : Window
 
         try { Icon = TrayIconBuilder.CreateWindowIcon(); } catch { }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 3, 0);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 4, 0);
         SystemVersionFooterText.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Safe Mic Recovery On";
         LblUpdateStatus.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Up to date";
         AboutVersionText.Text = $"Version {ver.Major}.{ver.Minor}.{ver.Build}";
@@ -172,6 +217,16 @@ public partial class MainWindow : Window
         _uiTimer.Start();
     }
 
+    private void InitializeSmoothDynamicBrushes()
+    {
+        LiveStateText.Foreground = _pillAccentBrush;
+        LiveStateDot.Fill = _pillAccentBrush;
+        LiveStateBadgeBorder.Background = _pillBgBrush;
+        LiveStateBadgeBorder.BorderBrush = _pillBorderBrush;
+        CalLiveStateText.Foreground = _pillAccentBrush;
+        HomeOutputMeterFill.Background = _homeOutMeterBrush;
+    }
+
     private void InitializeVoiceVisualizer()
     {
         VisualizerPanel.Children.Clear();
@@ -186,72 +241,78 @@ public partial class MainWindow : Window
                 CornerRadius = new CornerRadius(2),
                 Margin = new Thickness(3, 0, 3, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Background = new SolidColorBrush(AppleIdleBar)
+                Background = _vizSharedBarBrush
             };
             _vizBars.Add(bar);
             VisualizerPanel.Children.Add(bar);
         }
     }
 
-    private void UpdateVoiceVisualizer(in RealtimeTelemetry tel)
+    private void UpdateVoiceVisualizer(LiveSpeakerStatus stabilizedStatus, bool isEcoSleeping)
     {
-        _vizPhase += 0.28;
+        _vizPhase += 0.22;
         int centerIdx = (VisualizerBarCount - 1) / 2;
-        double inLevel = Math.Clamp((tel.InputDb + 62.0) / 52.0, 0.0, 1.0);
-        double outLevel = tel.OutputDb <= -68f ? 0.0 : Math.Clamp((tel.OutputDb + 62.0) / 52.0, 0.0, 1.0);
+        double inLevel = _smoothInFrac;
+        double outLevel = _smoothOutFrac;
 
-        SolidColorBrush brush;
-        double drive;
+        System.Windows.Media.Color targetBarColor;
+        double targetDrive;
 
         if (_audioEngine.MicMuted)
         {
-            brush = BrushRed;
-            drive = 0.04;
+            targetBarColor = AppleRed;
+            targetDrive = 0.03;
         }
         else if (!_settings.FilterEnabled)
         {
-            brush = BrushSubtleGray;
-            drive = inLevel * 0.7;
+            targetBarColor = AppleSubtleGray;
+            targetDrive = inLevel * 0.65;
         }
         else if (_audioEngine.IsMicDisconnectedWaiting)
         {
-            brush = BrushAmber;
-            drive = 0.12;
+            targetBarColor = AppleAmber;
+            targetDrive = 0.10;
         }
         else
         {
-            switch (tel.SpeakerStatus)
+            switch (stabilizedStatus)
             {
                 case LiveSpeakerStatus.TargetSpeaking:
-                    brush = BrushGreen;
-                    drive = Math.Max(0.18, Math.Max(outLevel, inLevel * 0.85));
+                    targetBarColor = AppleGreen;
+                    targetDrive = Math.Max(0.14, Math.Max(outLevel, inLevel * 0.82));
                     break;
                 case LiveSpeakerStatus.BothSpeaking:
-                    brush = BrushBlue;
-                    drive = Math.Max(0.22, Math.Max(outLevel, inLevel));
+                    targetBarColor = AppleBlue;
+                    targetDrive = Math.Max(0.18, Math.Max(outLevel, inLevel));
                     break;
                 case LiveSpeakerStatus.BlockedMuted:
-                    brush = BrushRed;
-                    drive = 0.14 + inLevel * 0.16;
+                    targetBarColor = AppleRed;
+                    targetDrive = 0.11 + inLevel * 0.14;
                     break;
                 default:
-                    brush = BrushIdleBar;
-                    drive = 0.04 + inLevel * 0.12;
+                    targetBarColor = isEcoSleeping
+                        ? System.Windows.Media.Color.FromArgb(145, 100, 210, 255)
+                        : AppleIdleBar;
+                    targetDrive = 0.03 + inLevel * 0.08;
                     break;
             }
         }
+
+        _vizSharedBarBrush.Color = LerpColor(_vizSharedBarBrush.Color, targetBarColor, 0.22);
+        _vizSmoothedDrive = targetDrive > _vizSmoothedDrive
+            ? _vizSmoothedDrive + (targetDrive - _vizSmoothedDrive) * 0.28
+            : _vizSmoothedDrive + (targetDrive - _vizSmoothedDrive) * 0.12;
 
         for (int i = 0; i < _vizBars.Count; i++)
         {
             double dist = Math.Abs(i - centerIdx) / (double)centerIdx;
             double envelope = Math.Max(0.18, 1.0 - dist * 0.78);
-            double wave = 0.62 + 0.38 * Math.Sin(_vizPhase + i * 0.68);
-            double targetH = 5.0 + drive * 48.0 * envelope * wave;
+            double wave = 0.65 + 0.35 * Math.Sin(_vizPhase + i * 0.68);
+            double targetH = 5.0 + _vizSmoothedDrive * 48.0 * envelope * wave;
             targetH = Math.Clamp(targetH, 5.0, 54.0);
 
-            _vizHeights[i] = _vizHeights[i] * 0.62 + targetH * 0.38;
+            _vizHeights[i] = _vizHeights[i] * 0.72 + targetH * 0.28;
             _vizBars[i].Height = _vizHeights[i];
-            _vizBars[i].Background = brush;
         }
     }
 
@@ -1258,11 +1319,13 @@ public partial class MainWindow : Window
             MicDynamicRadio.IsChecked = _settings.MicType == MicrophoneType.Dynamic;
             MicLaptopRadio.IsChecked = _settings.MicType == MicrophoneType.LaptopWebcam;
 
+            SyncCustomEqControlsFromSettings();
             UpdateSliderLabels();
             UpdatePresetExplanation();
             UpdateMasterPowerVisuals();
             SyncQuickMuteButtonVisual();
             SyncWhisperButtonVisual();
+            SyncMonitorButtonsVisual();
             UpdateTrayVisualState();
         }
         finally
@@ -1375,39 +1438,68 @@ public partial class MainWindow : Window
         MicPrivacyBanner.Visibility = _audioEngine.IsMicPrivacyBlocked ? Visibility.Visible : Visibility.Collapsed;
 
         var tel = _audioEngine.Processor.Telemetry;
-        PerfBadgeText.Text = $"{tel.CpuUsagePercent:F1}% CPU";
         if (SettingsView.Visibility == Visibility.Visible && PaneSystem.Visibility == Visibility.Visible)
         {
+            if (_calTextThrottleTicks == 0)
+                PerfBadgeText.Text = $"{tel.CpuUsagePercent:F1}% CPU";
             RefreshProviderStatusText();
         }
 
         static double DbToFraction(float db) => Math.Clamp((db + 65.0) / 65.0, 0.0, 1.0);
-        double inFrac = DbToFraction(tel.InputDb);
-        double outFrac = tel.OutputDb <= -68f ? 0.0 : DbToFraction(tel.OutputDb);
+        double rawInFrac = DbToFraction(tel.InputDb);
+        double rawOutFrac = (_audioEngine.MicMuted || tel.OutputDb <= -68f) ? 0.0 : DbToFraction(tel.OutputDb);
 
-        string inDbStr = $"{tel.InputDb:F0} dB";
-        string outDbStr = tel.OutputDb <= -68f ? "Silent" : $"{tel.OutputDb:F0} dB";
+        // Smooth VU-style attack/release ballistics on bar widths and dB envelopes
+        _smoothInFrac = SmoothVuFraction(_smoothInFrac, rawInFrac, ref _inPeakHoldTicks);
+        _smoothOutFrac = _audioEngine.MicMuted
+            ? _smoothOutFrac * 0.55
+            : SmoothVuFraction(_smoothOutFrac, rawOutFrac, ref _outPeakHoldTicks);
+        if (_smoothOutFrac < 0.004) _smoothOutFrac = 0.0;
 
-        // Update Home View Live Voice Visualizer & Plain-English Meter Strip
+        double targetInDb = Math.Clamp((double)tel.InputDb, -70.0, 0.0);
+        double targetOutDb = (_audioEngine.MicMuted || tel.OutputDb <= -68f) ? -70.0 : Math.Clamp((double)tel.OutputDb, -70.0, 0.0);
+        _smoothInDb = targetInDb > _smoothInDb
+            ? _smoothInDb + (targetInDb - _smoothInDb) * 0.25
+            : _smoothInDb + (targetInDb - _smoothInDb) * 0.09;
+        _smoothOutDb = targetOutDb > _smoothOutDb
+            ? _smoothOutDb + (targetOutDb - _smoothOutDb) * 0.25
+            : _smoothOutDb + (targetOutDb - _smoothOutDb) * 0.09;
+
+        _smoothTargetSim = tel.TargetSimilarity > _smoothTargetSim
+            ? _smoothTargetSim + (tel.TargetSimilarity - _smoothTargetSim) * 0.28
+            : _smoothTargetSim + (tel.TargetSimilarity - _smoothTargetSim) * 0.12;
+        _smoothBlockedSim = tel.BlockedSimilarity > _smoothBlockedSim
+            ? _smoothBlockedSim + (tel.BlockedSimilarity - _smoothBlockedSim) * 0.28
+            : _smoothBlockedSim + (tel.BlockedSimilarity - _smoothBlockedSim) * 0.12;
+
+        _calTextThrottleTicks = (_calTextThrottleTicks + 1) % 5;
+
+        // Stabilize live speaker status (~1.2s hold across natural conversation pauses)
+        LiveSpeakerStatus stabilizedStatus = UpdateStabilizedSpeakerStatus(tel);
+
+        // Update Calm ~1.0s Hold Flags for "Your Mic" and "Clean Voice"
+        UpdateCalmMeterWordStates(tel, stabilizedStatus);
+
+        // Update Home View Live Voice Visualizer & Smooth VU Meter Strip
         if (HomeView.Visibility == Visibility.Visible)
         {
-            UpdateVoiceVisualizer(tel);
+            UpdateVoiceVisualizer(stabilizedStatus, tel.IsEcoSleeping);
 
             double hInW = HomeInputMeterTrack.ActualWidth;
-            if (hInW > 10) HomeInputMeterFill.Width = hInW * inFrac;
+            if (hInW > 10) HomeInputMeterFill.Width = hInW * _smoothInFrac;
 
             double hOutW = HomeOutputMeterTrack.ActualWidth;
             if (hOutW > 10)
             {
-                HomeOutputMeterFill.Width = _audioEngine.MicMuted ? 0 : hOutW * outFrac;
-                HomeOutputMeterFill.Background = (_audioEngine.MicMuted || tel.SpeakerStatus == LiveSpeakerStatus.BlockedMuted)
-                    ? BrushRed
-                    : (tel.SpeakerStatus == LiveSpeakerStatus.BothSpeaking ? BrushBlue : BrushGreen);
+                HomeOutputMeterFill.Width = hOutW * _smoothOutFrac;
+                System.Windows.Media.Color targetMeterColor = (_audioEngine.MicMuted || stabilizedStatus == LiveSpeakerStatus.BlockedMuted)
+                    ? AppleRed
+                    : (stabilizedStatus == LiveSpeakerStatus.BothSpeaking ? AppleBlue : AppleGreen);
+                _homeOutMeterBrush.Color = LerpColor(_homeOutMeterBrush.Color, targetMeterColor, 0.24);
             }
 
-            HomeInputDbText.Text = tel.InputDb <= -52f
-                ? "Quiet"
-                : (tel.InputDb <= -35f ? "Soft" : (tel.InputDb <= -13f ? "Talking" : "Loud"));
+            HomeInputDbText.Text = _homeInputActive ? "Picking Up" : "Quiet";
+            HomeInputDbText.Foreground = _homeInputActive ? BrushGreen : BrushMuted;
 
             if (_audioEngine.MicMuted)
             {
@@ -1416,23 +1508,23 @@ public partial class MainWindow : Window
             }
             else if (!_settings.FilterEnabled)
             {
-                HomeOutputDbText.Text = tel.InputDb <= -52f ? "Quiet" : "Normal Mic";
+                HomeOutputDbText.Text = _homeInputActive ? "Normal Mic" : "Quiet";
                 HomeOutputDbText.Foreground = BrushMuted;
             }
-            else if (tel.SpeakerStatus == LiveSpeakerStatus.BlockedMuted)
+            else if (stabilizedStatus == LiveSpeakerStatus.BlockedMuted)
             {
                 HomeOutputDbText.Text = "Muted";
                 HomeOutputDbText.Foreground = BrushRed;
             }
-            else if (tel.OutputDb <= -55f)
+            else if (_homeOutputActive)
             {
-                HomeOutputDbText.Text = "Silent";
-                HomeOutputDbText.Foreground = BrushMuted;
+                HomeOutputDbText.Text = "Sending";
+                HomeOutputDbText.Foreground = BrushGreen;
             }
             else
             {
-                HomeOutputDbText.Text = _settings.WhisperBoostEnabled ? "Boosted" : "Clear";
-                HomeOutputDbText.Foreground = BrushGreen;
+                HomeOutputDbText.Text = "Silent";
+                HomeOutputDbText.Foreground = BrushMuted;
             }
         }
 
@@ -1440,7 +1532,7 @@ public partial class MainWindow : Window
         if (SettingsView.Visibility == Visibility.Visible && PaneCalibration.Visibility == Visibility.Visible)
         {
             double inW = InputMeterTrack.ActualWidth;
-            if (inW > 10) InputMeterFill.Width = inW * inFrac;
+            if (inW > 10) InputMeterFill.Width = inW * _smoothInFrac;
 
             double supW = SuppressedMeterTrack.ActualWidth;
             if (supW > 10)
@@ -1450,131 +1542,163 @@ public partial class MainWindow : Window
             }
 
             double outW = OutputMeterTrack.ActualWidth;
-            if (outW > 10) OutputMeterFill.Width = outW * outFrac;
+            if (outW > 10) OutputMeterFill.Width = outW * _smoothOutFrac;
 
-            InputDbText.Text = inDbStr;
-            OutputDbText.Text = outDbStr;
+            if (_calTextThrottleTicks == 0)
+            {
+                InputDbText.Text = $"{_smoothInDb:F0} dB";
+                OutputDbText.Text = (_audioEngine.MicMuted || _smoothOutDb <= -64.0) ? "Silent" : $"{_smoothOutDb:F0} dB";
 
-            if (!tel.IsNeuralTseActive)
-            {
-                AiAgcBadgeText.Text = _targetTseEnrollment.IsEnrolled ? "Filtering Paused" : "Record My Voice First";
-            }
-            else
-            {
-                string sign = tel.AgcGainDb >= 0 ? "+" : "";
-                AiAgcBadgeText.Text = $"Filtering Active · Auto Volume {sign}{tel.AgcGainDb:F1} dB";
-            }
+                if (!tel.IsNeuralTseActive)
+                {
+                    AiAgcBadgeText.Text = _targetTseEnrollment.IsEnrolled ? "Filtering Paused" : "Record My Voice First";
+                }
+                else
+                {
+                    string sign = tel.AgcGainDb >= 0 ? "+" : "";
+                    AiAgcBadgeText.Text = $"Filtering Active · Auto Volume {sign}{tel.AgcGainDb:F1} dB";
+                }
 
-            if (tel.IsBlockedVoiceClamped)
-            {
-                SuppressedStatusText.Text = "Muted";
-                SuppressedStatusText.Foreground = BrushRed;
-            }
-            else if (tel.IsOtherVoiceSuppressed)
-            {
-                SuppressedStatusText.Text = $"-{tel.SuppressionReductionDb:F0} dB";
-                SuppressedStatusText.Foreground = BrushAmber;
-            }
-            else
-            {
-                SuppressedStatusText.Text = "Quiet";
-                SuppressedStatusText.Foreground = BrushMuted;
+                if (stabilizedStatus == LiveSpeakerStatus.BlockedMuted || tel.IsBlockedVoiceClamped)
+                {
+                    SuppressedStatusText.Text = "Muted";
+                    SuppressedStatusText.Foreground = BrushRed;
+                }
+                else if (tel.IsOtherVoiceSuppressed)
+                {
+                    SuppressedStatusText.Text = $"-{tel.SuppressionReductionDb:F0} dB";
+                    SuppressedStatusText.Foreground = BrushAmber;
+                }
+                else
+                {
+                    SuppressedStatusText.Text = "Quiet";
+                    SuppressedStatusText.Foreground = BrushMuted;
+                }
+
+                ValTargetSensText.Text = $"Match {_smoothTargetSim * 100:F0}%  ·  Goal {_settings.TargetVoiceSensitivity * 100:F0}%";
+                ValBlockedThreshText.Text = $"Match {_smoothBlockedSim * 100:F0}%  ·  Cut-Off {_settings.BlockedVoiceThreshold * 100:F0}%";
             }
 
             double tSimW = TargetSimTrack.ActualWidth;
             if (tSimW > 10)
             {
-                TargetSimFill.Width = tSimW * Math.Clamp(tel.TargetSimilarity, 0f, 1f);
+                TargetSimFill.Width = tSimW * Math.Clamp(_smoothTargetSim, 0f, 1f);
                 TargetThreshTick.Margin = new Thickness(Math.Clamp(tSimW * _settings.TargetVoiceSensitivity - 1.25, 0, tSimW - 3), 0, 0, 0);
             }
-            ValTargetSensText.Text = $"Match {tel.TargetSimilarity * 100:F0}%  ·  Goal {_settings.TargetVoiceSensitivity * 100:F0}%";
 
             double bSimW = BlockedSimTrack.ActualWidth;
             if (bSimW > 10)
             {
-                BlockedSimFill.Width = bSimW * Math.Clamp(tel.BlockedSimilarity, 0f, 1f);
+                BlockedSimFill.Width = bSimW * Math.Clamp(_smoothBlockedSim, 0f, 1f);
                 BlockedThreshTick.Margin = new Thickness(Math.Clamp(bSimW * _settings.BlockedVoiceThreshold - 1.25, 0, bSimW - 3), 0, 0, 0);
             }
-            ValBlockedThreshText.Text = $"Match {tel.BlockedSimilarity * 100:F0}%  ·  Cut-Off {_settings.BlockedVoiceThreshold * 100:F0}%";
         }
 
-        // Plain-English status caption next to the Hero pill
+        // Plain-English status caption next to the Hero pill (synchronized with stabilized pill state)
+        string desiredCaption;
         if (_audioEngine.MicMuted)
         {
-            LiveGateBadgeText.Text = "Everyone Hears Silence";
+            desiredCaption = "Everyone Hears Silence";
         }
         else if (!_settings.FilterEnabled)
         {
-            LiveGateBadgeText.Text = "Filtering Off";
+            desiredCaption = "Filtering Off";
         }
         else if (!_targetTseEnrollment.IsEnrolled)
         {
-            LiveGateBadgeText.Text = "Setup Needed";
+            desiredCaption = "Setup Needed";
         }
-        else if (tel.SpeakerStatus == LiveSpeakerStatus.BlockedMuted || tel.GateGainLinear <= 0.001f)
+        else if (stabilizedStatus == LiveSpeakerStatus.BlockedMuted)
         {
-            LiveGateBadgeText.Text = "Room Muted";
+            desiredCaption = "Room Muted";
         }
         else if (_settings.WhisperBoostEnabled)
         {
-            LiveGateBadgeText.Text = "Whisper Boost On";
+            desiredCaption = "Whisper Boost On";
         }
         else
         {
-            LiveGateBadgeText.Text = "Filtering On";
+            desiredCaption = "Filtering On";
         }
 
-        // Hero + Fine-Tune Status Pill
+        // Hero + Fine-Tune Status Pill Target Selection
         if (_audioEngine.MicMuted)
         {
-            SetLiveBadgeVisual("Mic Muted", BrushRed, BadgeBgRed, BadgeBorderRed);
+            SetLiveBadgeTarget("Mic Muted", AppleRed,
+                System.Windows.Media.Color.FromArgb(36, 255, 69, 58),
+                System.Windows.Media.Color.FromArgb(72, 255, 69, 58));
         }
         else if (_audioEngine.IsMicDisconnectedWaiting)
         {
-            SetLiveBadgeVisual("Mic Unplugged", BrushAmber, BadgeBgAmber, BadgeBorderAmber);
+            SetLiveBadgeTarget("Mic Unplugged", AppleAmber,
+                System.Windows.Media.Color.FromArgb(36, 255, 159, 10),
+                System.Windows.Media.Color.FromArgb(72, 255, 159, 10));
         }
         else if (!string.IsNullOrEmpty(_audioEngine.ActiveError))
         {
-            SetLiveBadgeVisual(_audioEngine.ActiveError, BrushRed, BadgeBgRed, BadgeBorderRed);
+            SetLiveBadgeTarget(_audioEngine.ActiveError, AppleRed,
+                System.Windows.Media.Color.FromArgb(36, 255, 69, 58),
+                System.Windows.Media.Color.FromArgb(72, 255, 69, 58));
         }
         else if (!_settings.FilterEnabled)
         {
-            SetLiveBadgeVisual("Paused", BrushMuted, BadgeBgMuted, BadgeBorderMuted);
+            SetLiveBadgeTarget("Paused", AppleMuted,
+                System.Windows.Media.Color.FromArgb(34, 142, 142, 147),
+                System.Windows.Media.Color.FromArgb(72, 142, 142, 147));
         }
         else if (!_targetTseEnrollment.IsEnrolled)
         {
-            SetLiveBadgeVisual("Record Voice to Start", BrushAmber, BadgeBgAmber, BadgeBorderAmber);
+            SetLiveBadgeTarget("Record Voice to Start", AppleAmber,
+                System.Windows.Media.Color.FromArgb(36, 255, 159, 10),
+                System.Windows.Media.Color.FromArgb(72, 255, 159, 10));
         }
         else
         {
-            switch (tel.SpeakerStatus)
+            switch (stabilizedStatus)
             {
                 case LiveSpeakerStatus.BlockedMuted:
-                    SetLiveBadgeVisual("Other Voice Muted", BrushRed, BadgeBgRed, BadgeBorderRed);
+                    SetLiveBadgeTarget("Other Voice Muted", AppleRed,
+                        System.Windows.Media.Color.FromArgb(36, 255, 69, 58),
+                        System.Windows.Media.Color.FromArgb(72, 255, 69, 58));
                     break;
                 case LiveSpeakerStatus.BothSpeaking:
-                    SetLiveBadgeVisual("Keeping Only My Voice", BrushBlue, BadgeBgBlue, BadgeBorderBlue);
+                    SetLiveBadgeTarget("Keeping Only My Voice", AppleBlue,
+                        System.Windows.Media.Color.FromArgb(36, 10, 132, 255),
+                        System.Windows.Media.Color.FromArgb(72, 10, 132, 255));
                     break;
                 case LiveSpeakerStatus.TargetSpeaking:
-                    SetLiveBadgeVisual("My Voice", BrushGreen, BadgeBgGreen, BadgeBorderGreen);
+                    SetLiveBadgeTarget("My Voice", AppleGreen,
+                        System.Windows.Media.Color.FromArgb(36, 48, 209, 88),
+                        System.Windows.Media.Color.FromArgb(72, 48, 209, 88));
                     break;
                 default:
                     if (tel.IsEcoSleeping)
-                        SetLiveBadgeVisual("Sleeping · Power Saver", BrushEcoCyan, BadgeBgEco, BadgeBorderEco);
+                    {
+                        SetLiveBadgeTarget("Sleeping · Power Saver", AppleEcoCyan,
+                            System.Windows.Media.Color.FromArgb(30, 100, 210, 255),
+                            System.Windows.Media.Color.FromArgb(72, 100, 210, 255));
+                    }
                     else
-                        SetLiveBadgeVisual("Quiet", BrushMuted, BadgeBgMuted, BadgeBorderMuted);
+                    {
+                        SetLiveBadgeTarget("Quiet", AppleMuted,
+                            System.Windows.Media.Color.FromArgb(34, 142, 142, 147),
+                            System.Windows.Media.Color.FromArgb(72, 142, 142, 147));
+                    }
                     break;
             }
         }
+
+        // Advance smooth ~250 ms color & text crossfade on the top-left Hero pill and caption
+        StepLiveBadgeAnimation(desiredCaption);
 
         // Onboarding Step 2 Live Mic Check
         if (OnboardingView.Visibility == Visibility.Visible && _wizardStep == 2)
         {
             double wMicW = WizMicMeterTrack.ActualWidth;
-            if (wMicW > 10) WizMicMeterFill.Width = wMicW * inFrac;
-            WizMicDbText.Text = tel.InputDb <= -50f
+            if (wMicW > 10) WizMicMeterFill.Width = wMicW * _smoothInFrac;
+            WizMicDbText.Text = !_homeInputActive
                 ? "Quiet"
-                : (tel.InputDb > -6f ? "A Bit Loud" : "Sounds Good!");
+                : (_smoothInDb > -6.0 ? "A Bit Loud" : "Sounds Good!");
         }
 
         // Voice Recording Progress + Friendly Live Coach
@@ -1672,16 +1796,270 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SetLiveBadgeVisual(string text, SolidColorBrush accentBrush, SolidColorBrush bgBrush, SolidColorBrush borderBrush)
+    private static double SmoothVuFraction(double current, double target, ref int peakHoldTicks)
     {
-        LiveStateText.Text = text;
-        LiveStateText.Foreground = accentBrush;
-        LiveStateDot.Fill = accentBrush;
-        LiveStateBadgeBorder.BorderBrush = borderBrush;
-        LiveStateBadgeBorder.Background = bgBrush;
+        if (target >= current)
+        {
+            peakHoldTicks = 4; // ~130 ms micro-hold bridges syllable consonant dips smoothly
+            return current + (target - current) * 0.24; // ~110 ms silky rise
+        }
 
-        CalLiveStateText.Text = text;
-        CalLiveStateText.Foreground = accentBrush;
+        if (peakHoldTicks > 0)
+        {
+            peakHoldTicks--;
+            return current + (target - current) * 0.025;
+        }
+
+        double next = current + (target - current) * 0.085; // ~420 ms smooth VU release glide
+        return next < 0.004 ? 0.0 : next;
+    }
+
+    private static System.Windows.Media.Color LerpColor(System.Windows.Media.Color a, System.Windows.Media.Color b, double t)
+    {
+        static byte LerpByte(byte c1, byte c2, double factor)
+        {
+            double diff = c2 - c1;
+            if (Math.Abs(diff) <= 1.2) return c2;
+            return (byte)Math.Clamp((int)Math.Round(c1 + diff * factor), 0, 255);
+        }
+
+        return System.Windows.Media.Color.FromArgb(
+            LerpByte(a.A, b.A, t),
+            LerpByte(a.R, b.R, t),
+            LerpByte(a.G, b.G, t),
+            LerpByte(a.B, b.B, t));
+    }
+
+    private LiveSpeakerStatus UpdateStabilizedSpeakerStatus(in RealtimeTelemetry tel)
+    {
+        if (_audioEngine.MicMuted || !_settings.FilterEnabled || !_targetTseEnrollment.IsEnrolled || _audioEngine.IsMicDisconnectedWaiting)
+        {
+            _onsetTargetTicks = 0;
+            _onsetBothTicks = 0;
+            _onsetBlockedTicks = 0;
+            _speechHoldTicks = 0;
+            _bothHoldTicks = 0;
+            _blockedHoldTicks = 0;
+            _stabilizedSpeakerStatus = LiveSpeakerStatus.Idle;
+            return _stabilizedSpeakerStatus;
+        }
+
+        switch (tel.SpeakerStatus)
+        {
+            case LiveSpeakerStatus.BothSpeaking:
+                _onsetBothTicks++;
+                _onsetTargetTicks++;
+                _onsetBlockedTicks = 0;
+                if (_onsetBothTicks >= 2)
+                {
+                    _bothHoldTicks = 28;   // ~0.92s calm hold in "Keeping Only My Voice"
+                    _speechHoldTicks = 38; // ~1.25s calm hold before returning to "Quiet"
+                    _blockedHoldTicks = 0;
+                    _stabilizedSpeakerStatus = LiveSpeakerStatus.BothSpeaking;
+                }
+                break;
+
+            case LiveSpeakerStatus.TargetSpeaking:
+                _onsetTargetTicks++;
+                _onsetBothTicks = 0;
+                _onsetBlockedTicks = 0;
+                if (_onsetTargetTicks >= 2)
+                {
+                    _speechHoldTicks = 38; // ~1.25s hold bridges natural pauses between words/sentences
+                    _blockedHoldTicks = 0;
+                    if (_bothHoldTicks > 0)
+                    {
+                        _bothHoldTicks--;
+                        _stabilizedSpeakerStatus = LiveSpeakerStatus.BothSpeaking;
+                    }
+                    else
+                    {
+                        _stabilizedSpeakerStatus = LiveSpeakerStatus.TargetSpeaking;
+                    }
+                }
+                break;
+
+            case LiveSpeakerStatus.BlockedMuted:
+                _onsetBlockedTicks++;
+                _onsetTargetTicks = 0;
+                _onsetBothTicks = 0;
+                int requiredBlockedTicks = _speechHoldTicks > 0 ? 4 : 2;
+                if (_onsetBlockedTicks >= requiredBlockedTicks)
+                {
+                    _blockedHoldTicks = 36; // ~1.20s hold keeps "Other Voice Muted" steady across their sentence
+                    _speechHoldTicks = 0;
+                    _bothHoldTicks = 0;
+                    _stabilizedSpeakerStatus = LiveSpeakerStatus.BlockedMuted;
+                }
+                else if (_speechHoldTicks > 0)
+                {
+                    _speechHoldTicks--;
+                }
+                break;
+
+            default:
+                _onsetTargetTicks = 0;
+                _onsetBothTicks = 0;
+                _onsetBlockedTicks = 0;
+
+                if (_bothHoldTicks > 0)
+                {
+                    _bothHoldTicks--;
+                    if (_speechHoldTicks > 0) _speechHoldTicks--;
+                    _stabilizedSpeakerStatus = _bothHoldTicks > 0
+                        ? LiveSpeakerStatus.BothSpeaking
+                        : LiveSpeakerStatus.TargetSpeaking;
+                }
+                else if (_speechHoldTicks > 0)
+                {
+                    _speechHoldTicks--;
+                    _stabilizedSpeakerStatus = _speechHoldTicks > 0
+                        ? LiveSpeakerStatus.TargetSpeaking
+                        : LiveSpeakerStatus.Idle;
+                }
+                else if (_blockedHoldTicks > 0)
+                {
+                    _blockedHoldTicks--;
+                    _stabilizedSpeakerStatus = _blockedHoldTicks > 0
+                        ? LiveSpeakerStatus.BlockedMuted
+                        : LiveSpeakerStatus.Idle;
+                }
+                else
+                {
+                    _stabilizedSpeakerStatus = LiveSpeakerStatus.Idle;
+                }
+                break;
+        }
+
+        return _stabilizedSpeakerStatus;
+    }
+
+    private void UpdateCalmMeterWordStates(in RealtimeTelemetry tel, LiveSpeakerStatus stabilizedStatus)
+    {
+        float inOnsetFloor = _settings.WhisperBoostEnabled ? -53f : -47f;
+        float inHoldFloor = _settings.WhisperBoostEnabled ? -56f : -50f;
+
+        if (tel.InputDb > inOnsetFloor)
+        {
+            _inActiveOnsetTicks++;
+            if (_inActiveOnsetTicks >= 2)
+            {
+                _homeInputActive = true;
+                _homeInputHoldTicks = 32; // ~1.06s calm hold
+            }
+        }
+        else
+        {
+            _inActiveOnsetTicks = 0;
+            if (_homeInputActive)
+            {
+                if (tel.InputDb > inHoldFloor)
+                {
+                    _homeInputHoldTicks = 32;
+                }
+                else if (_homeInputHoldTicks > 0)
+                {
+                    _homeInputHoldTicks--;
+                }
+                else if (_smoothInDb < inHoldFloor)
+                {
+                    _homeInputActive = false;
+                }
+            }
+        }
+
+        if (_audioEngine.MicMuted || stabilizedStatus == LiveSpeakerStatus.BlockedMuted)
+        {
+            _outActiveOnsetTicks = 0;
+            _homeOutputHoldTicks = 0;
+            _homeOutputActive = false;
+            return;
+        }
+
+        bool speechActiveOut = tel.OutputDb > -50f ||
+                               (stabilizedStatus is LiveSpeakerStatus.TargetSpeaking or LiveSpeakerStatus.BothSpeaking && tel.OutputDb > -56f);
+        if (speechActiveOut)
+        {
+            _outActiveOnsetTicks++;
+            if (_outActiveOnsetTicks >= 2)
+            {
+                _homeOutputActive = true;
+                _homeOutputHoldTicks = 32; // ~1.06s calm hold
+            }
+        }
+        else
+        {
+            _outActiveOnsetTicks = 0;
+            if (_homeOutputActive)
+            {
+                if (_homeOutputHoldTicks > 0)
+                {
+                    _homeOutputHoldTicks--;
+                }
+                else if (_smoothOutDb < -53.0)
+                {
+                    _homeOutputActive = false;
+                }
+            }
+        }
+    }
+
+    private void SetLiveBadgeTarget(
+        string text,
+        System.Windows.Media.Color accentColor,
+        System.Windows.Media.Color bgColor,
+        System.Windows.Media.Color borderColor)
+    {
+        _targetPillText = text;
+        _targetPillAccentColor = accentColor;
+        _targetPillBgColor = bgColor;
+        _targetPillBorderColor = borderColor;
+    }
+
+    private void StepLiveBadgeAnimation(string desiredCaption)
+    {
+        // ~250 ms exponential ease-out color crossfade on pill dot, text, background, and border
+        _pillAccentBrush.Color = LerpColor(_pillAccentBrush.Color, _targetPillAccentColor, 0.25);
+        _pillBgBrush.Color = LerpColor(_pillBgBrush.Color, _targetPillBgColor, 0.25);
+        _pillBorderBrush.Color = LerpColor(_pillBorderBrush.Color, _targetPillBorderColor, 0.25);
+
+        // ~250 ms soft opacity crossfade when pill label text changes
+        if (!string.Equals(_displayedPillText, _targetPillText, StringComparison.Ordinal))
+        {
+            _pillTextOpacity -= 0.34;
+            if (_pillTextOpacity <= 0.30)
+            {
+                _pillTextOpacity = 0.30;
+                _displayedPillText = _targetPillText;
+                LiveStateText.Text = _displayedPillText;
+                CalLiveStateText.Text = _displayedPillText;
+            }
+            LiveStateText.Opacity = _pillTextOpacity;
+        }
+        else if (_pillTextOpacity < 1.0)
+        {
+            _pillTextOpacity = Math.Min(1.0, _pillTextOpacity + 0.20);
+            LiveStateText.Opacity = _pillTextOpacity;
+        }
+
+        // Synchronized soft crossfade on the secondary caption next to the pill
+        _targetGateCaption = desiredCaption;
+        if (!string.Equals(_displayedGateCaption, _targetGateCaption, StringComparison.Ordinal))
+        {
+            _gateCaptionOpacity -= 0.34;
+            if (_gateCaptionOpacity <= 0.30)
+            {
+                _gateCaptionOpacity = 0.30;
+                _displayedGateCaption = _targetGateCaption;
+                LiveGateBadgeText.Text = _displayedGateCaption;
+            }
+            LiveGateBadgeText.Opacity = _gateCaptionOpacity;
+        }
+        else if (_gateCaptionOpacity < 1.0)
+        {
+            _gateCaptionOpacity = Math.Min(1.0, _gateCaptionOpacity + 0.20);
+            LiveGateBadgeText.Opacity = _gateCaptionOpacity;
+        }
     }
 
     // --- Window Lifecycle & CoreAudio Journal Integration ---
@@ -1944,6 +2322,118 @@ public partial class MainWindow : Window
             _audioEngine.Processor.UpdateSettings(_settings);
             SaveSettingsOnly();
         }
+    }
+
+    private void TonePresetRadio_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents || sender is not System.Windows.Controls.RadioButton rb || rb.Tag is not string tagStr)
+            return;
+        if (Enum.TryParse<VoiceTonePreset>(tagStr, out var tonePreset))
+        {
+            _settings.ApplyTonePreset(tonePreset);
+            _audioEngine.Processor.UpdateSettings(_settings);
+            bool prev = _suppressUiEvents;
+            _suppressUiEvents = true;
+            SyncCustomEqControlsFromSettings();
+            _suppressUiEvents = prev;
+            SaveSettingsOnly();
+        }
+    }
+
+    private void ToggleCustomEqDrawerBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool open = CustomEqDrawerPanel.Visibility != Visibility.Visible;
+        CustomEqDrawerPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        ToggleCustomEqDrawerBtn.Content = open ? "Hide Sliders ▴" : "Tune Manually ▾";
+        UpdateResetEqButtonVisibility();
+    }
+
+    private void ResetCustomEqBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.ApplyTonePreset(VoiceTonePreset.Natural);
+        _audioEngine.Processor.UpdateSettings(_settings);
+        bool prev = _suppressUiEvents;
+        _suppressUiEvents = true;
+        SyncCustomEqControlsFromSettings();
+        _suppressUiEvents = prev;
+        SaveSettingsOnly();
+    }
+
+    private void CustomEqSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressUiEvents || !IsLoaded) return;
+
+        _settings.TonePreset = VoiceTonePreset.Custom;
+        _settings.EqWarmthDb = (float)Math.Round(SliderEqWarmth.Value, 1);
+        _settings.EqBodyMudDb = (float)Math.Round(SliderEqMud.Value, 1);
+        _settings.EqClarityDb = (float)Math.Round(SliderEqClarity.Value, 1);
+        _settings.EqAirDb = (float)Math.Round(SliderEqAir.Value, 1);
+        _settings.EqDeEsserAmount = (float)Math.Clamp(SliderEqDeEss.Value / 100.0, 0.0, 1.0);
+
+        bool prev = _suppressUiEvents;
+        _suppressUiEvents = true;
+        ToneNaturalRadio.IsChecked = false;
+        ToneWarmRadio.IsChecked = false;
+        ToneCrispRadio.IsChecked = false;
+        ToneSmoothRadio.IsChecked = false;
+        _suppressUiEvents = false;
+        _suppressUiEvents = prev;
+
+        UpdateCustomEqValueLabels();
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SaveSettingsOnly();
+    }
+
+    private void SyncCustomEqControlsFromSettings()
+    {
+        ToneNaturalRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.Natural;
+        ToneWarmRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.WarmPodcast;
+        ToneCrispRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.CrispCallouts;
+        ToneSmoothRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.SmoothDeep;
+
+        SliderEqWarmth.Value = Math.Round(_settings.EqWarmthDb, 1);
+        SliderEqMud.Value = Math.Round(_settings.EqBodyMudDb, 1);
+        SliderEqClarity.Value = Math.Round(_settings.EqClarityDb, 1);
+        SliderEqAir.Value = Math.Round(_settings.EqAirDb, 1);
+        SliderEqDeEss.Value = Math.Round(_settings.EqDeEsserAmount * 100.0);
+
+        UpdateCustomEqValueLabels();
+    }
+
+    private void UpdateCustomEqValueLabels()
+    {
+        static string FormatSignedDb(double v) => Math.Abs(v) < 0.05 ? "0.0 dB" : (v > 0 ? $"+{v:F1} dB" : $"{v:F1} dB");
+
+        ValEqWarmthText.Text = FormatSignedDb(SliderEqWarmth.Value);
+        ValEqMudText.Text = FormatSignedDb(SliderEqMud.Value);
+        ValEqClarityText.Text = FormatSignedDb(SliderEqClarity.Value);
+        ValEqAirText.Text = FormatSignedDb(SliderEqAir.Value);
+        ValEqDeEssText.Text = $"{SliderEqDeEss.Value:F0}%";
+
+        CustomEqSummaryText.Text = _settings.TonePreset switch
+        {
+            VoiceTonePreset.Natural => "·  Natural",
+            VoiceTonePreset.WarmPodcast => "·  Warm Podcast",
+            VoiceTonePreset.CrispCallouts => "·  Crisp Callouts",
+            VoiceTonePreset.SmoothDeep => "·  Smooth & Deep",
+            _ => "·  Custom"
+        };
+        CustomEqSummaryText.Foreground = _settings.TonePreset == VoiceTonePreset.Custom ? BrushBlue : BrushMuted;
+        UpdateResetEqButtonVisibility();
+    }
+
+    private void UpdateResetEqButtonVisibility()
+    {
+        bool isNonFlat = _settings.TonePreset != VoiceTonePreset.Natural ||
+                         Math.Abs(_settings.EqWarmthDb) >= 0.1f ||
+                         Math.Abs(_settings.EqBodyMudDb) >= 0.1f ||
+                         Math.Abs(_settings.EqClarityDb) >= 0.1f ||
+                         Math.Abs(_settings.EqAirDb) >= 0.1f ||
+                         Math.Abs(_settings.EqDeEsserAmount - 0.45f) >= 0.02f;
+        bool drawerOpen = CustomEqDrawerPanel.Visibility == Visibility.Visible;
+        ResetCustomEqBtn.Visibility = (isNonFlat && drawerOpen) || _settings.TonePreset == VoiceTonePreset.Custom
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void AnySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -2552,16 +3042,30 @@ public partial class MainWindow : Window
         if (_audioEngine.MonitorEnabled)
         {
             MonitorToggleLabel.Text = "Listening";
-            MonitorToggleBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, 48, 209, 88));
-            MonitorToggleBtn.Foreground = new SolidColorBrush(AppleGreen);
-            MonitorToggleBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(90, 48, 209, 88));
+            MonitorToggleBtn.Background = BadgeBgGreen;
+            MonitorToggleBtn.Foreground = BrushGreen;
+            MonitorToggleBtn.BorderBrush = BadgeBorderGreen;
+
+            SoundEqListenLabel.Text = "Listening";
+            SoundEqListenBtn.Background = BadgeBgGreen;
+            SoundEqListenBtn.Foreground = BrushGreen;
+            SoundEqListenBtn.BorderBrush = BadgeBorderGreen;
         }
         else
         {
+            var idleBg = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
+            var idleFg = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 245, 247));
+            var idleBorder = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
+
             MonitorToggleLabel.Text = "Listen";
-            MonitorToggleBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
-            MonitorToggleBtn.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 245, 247));
-            MonitorToggleBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
+            MonitorToggleBtn.Background = idleBg;
+            MonitorToggleBtn.Foreground = idleFg;
+            MonitorToggleBtn.BorderBrush = idleBorder;
+
+            SoundEqListenLabel.Text = "Listen";
+            SoundEqListenBtn.Background = idleBg;
+            SoundEqListenBtn.Foreground = idleFg;
+            SoundEqListenBtn.BorderBrush = idleBorder;
         }
     }
 

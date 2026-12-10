@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.3-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.3" />
+    <img src="https://img.shields.io/badge/Release-v1.1.4-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.4" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -24,9 +24,9 @@
 
 ---
 
-## Download PipeDown v1.1.3
+## Download PipeDown v1.1.4
 
-**[Download Latest Release (`v1.1.3`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.1.4`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |
@@ -75,8 +75,9 @@ PipeDown launches a **5-step Onboarding Guide** automatically on first run (and 
   - **Auto-Tune Calibration & `.pipedown` Backup:** Automatically calculates optimal sensitivity and rejection thresholds from your enrolled profiles (with a 1-click **Auto-Tune** button in **Settings → Calibration**) and exports/imports portable `.pipedown` profile backups in **Settings → System**.
   - **Double-Talk Preservation + `>7.5 kHz` Air Ducking:** Opens seamlessly when both people speak simultaneously while attenuating raw high-frequency room sibilants.
 - **SHA-256-Verified GitHub Auto-Updater & System Tray Power Controls:** Checks `api.github.com/repos/houseofbugs/PipeDown/releases/latest` (toggleable in **Settings → System**) and validates `SHA256SUMS.txt` before applying 1-click silent updates, plus full preset/mic/clamp switching right from the dark system tray menu.
-- **Plain-English Apple-Inspired Dark Interface & 6-Tab Settings:**
-  - Compact Home window (`520×690`) written in everyday non-technical language with a **17-bar Live Voice Visualizer**, plain-English status pills, 3-way segmented presets, **Voices** card, echo-safe **`Listen`** auto-shutoff, and a 10-second **Compare Your Voice** sheet.
+- **Plain-English Apple-Inspired Dark Interface, Smooth VU Meters & 4-Band Custom Vocal EQ:**
+  - Compact Home window (`520×690`) written in everyday non-technical language with a **17-bar Live Voice Visualizer**, smooth VU-style meter ballistics, ~250 ms crossfading status pill, 3-way segmented presets, **Voices** card, echo-safe **`Listen`** auto-shutoff, and a 10-second **Compare Your Voice** sheet.
+  - **Voice Tone Presets & Custom EQ (`Settings → Sound`):** 1-click vocal styles (**`Natural`**, **`Warm Podcast`**, **`Crisp Callouts`**, **`Smooth & Deep`**) plus a collapsible **`Custom EQ (Advanced)`** 4-band vocal equalizer (**Warmth**, **Body / Mud**, **Clarity**, **Air & Sparkle**) + adjustable **De-Esser** and inline **`Listen`** toggle.
   - In-window **Settings** (`Fine-Tune`, `Sound`, `Devices`, `Shortcuts`, `System`, `About`) with live voice-matching bars, microphone style presets (`Headset`, `Desk / USB`, `Podcast`, `Laptop`), global Raw Input pass-through shortcuts, and 1-click Windows Microphone Privacy fix detection.
 - **CoreAudio Crash-Recovery Journal & Hot-Plug Resilience:**
   - Atomically journals your real microphone in `%LOCALAPPDATA%\PipeDown\last_mic_state.json` before switching defaults to `PipeDown Microphone`, restoring automatically on clean exit, unhandled faults, or next launch.

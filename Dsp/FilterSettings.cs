@@ -22,6 +22,15 @@ public enum InferenceDeviceMode
     Cpu = 1          // Multi-core AVX2 CPU fallback
 }
 
+public enum VoiceTonePreset
+{
+    Natural = 0,
+    WarmPodcast = 1,
+    CrispCallouts = 2,
+    SmoothDeep = 3,
+    Custom = 4
+}
+
 public sealed class FilterSettings
 {
     public bool FilterEnabled { get; set; } = true;
@@ -42,6 +51,14 @@ public sealed class FilterSettings
 
     /// <summary>Capsule-tailored presence clarity + subtle warmth + de-esser.</summary>
     public bool StudioTonePolish { get; set; } = true;
+
+    // --- Voice Tone Style Presets & 4-Band Custom Vocal EQ (-6 .. +6 dB) + De-Esser ---
+    public VoiceTonePreset TonePreset { get; set; } = VoiceTonePreset.Natural;
+    public float EqWarmthDb { get; set; } = 0.0f;       // ~135 Hz low chest warmth
+    public float EqBodyMudDb { get; set; } = 0.0f;      // ~360 Hz desk boom / boxiness
+    public float EqClarityDb { get; set; } = 0.0f;      // ~3.1 kHz vocal articulation & presence
+    public float EqAirDb { get; set; } = 0.0f;          // ~8.2 kHz high-shelf studio air
+    public float EqDeEsserAmount { get; set; } = 0.45f; // 0..1 sibilance smoother ("S" / "T")
 
     /// <summary>Gentle silence floor attenuation when nobody is talking (0..1).</summary>
     public float SilenceCleanup { get; set; } = 0.38f;
@@ -127,6 +144,45 @@ public sealed class FilterSettings
                 VoiceSmoothingAgc = 0.45f;
                 SilenceCleanup = 0.18f;
                 StudioTonePolish = true;
+                break;
+        }
+    }
+
+    public void ApplyTonePreset(VoiceTonePreset tone)
+    {
+        TonePreset = tone;
+        switch (tone)
+        {
+            case VoiceTonePreset.Natural:
+                EqWarmthDb = 0.0f;
+                EqBodyMudDb = 0.0f;
+                EqClarityDb = 0.0f;
+                EqAirDb = 0.0f;
+                EqDeEsserAmount = 0.45f;
+                break;
+
+            case VoiceTonePreset.WarmPodcast:
+                EqWarmthDb = +3.2f;
+                EqBodyMudDb = -2.0f;
+                EqClarityDb = +1.6f;
+                EqAirDb = +1.8f;
+                EqDeEsserAmount = 0.60f;
+                break;
+
+            case VoiceTonePreset.CrispCallouts:
+                EqWarmthDb = -1.0f;
+                EqBodyMudDb = -2.5f;
+                EqClarityDb = +3.5f;
+                EqAirDb = +2.2f;
+                EqDeEsserAmount = 0.65f;
+                break;
+
+            case VoiceTonePreset.SmoothDeep:
+                EqWarmthDb = +3.8f;
+                EqBodyMudDb = -1.0f;
+                EqClarityDb = -1.4f;
+                EqAirDb = -0.8f;
+                EqDeEsserAmount = 0.75f;
                 break;
         }
     }

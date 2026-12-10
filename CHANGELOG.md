@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.1.4 — Buttery VU Meters, Dynamic-Island Pill Crossfade, Voice Tone Presets & 4-Band Custom EQ
+
+- **Smooth VU Meter Ballistics & Dynamic-Island Status Pill:**
+  - Added smooth VU-style attack/release ballistics and syllable micro-hold across **Your Mic**, **Clean Voice**, the 17-bar voice visualizer, and **Settings → Fine-Tune** meters so bars glide smoothly instead of snapping on every syllable.
+  - Replaced twitchy per-syllable Home meter text updates with calm ~1-second held states (**`Quiet` / `Picking Up`** on **Your Mic**, and **`Silent` / `Sending` / `Muted`** on **Clean Voice**).
+  - Added a ~1.2-second conversation hold and zero-GC ~250 ms color/opacity crossfade on the top-left status pill so active speech states (**`My Voice`**, **`Keeping Only My Voice`**, **`Other Voice Muted`**) stay steady across natural breath pauses and transition smoothly.
+- **Voice Tone Presets & Collapsible 4-Band Custom EQ (`Settings → Sound`):**
+  - Added 4 one-click **Voice Tone** styles (**`Natural`**, **`Warm Podcast`**, **`Crisp Callouts`**, **`Smooth & Deep`**) plus an inline **`Listen`** headphone toggle right inside **Settings → Sound**.
+  - Added a collapsible **`Custom EQ (Advanced)`** drawer with 4 musical vocal bands (`-6 dB` to `+6 dB`: **Warmth** @ `135 Hz`, **Body / Mud** @ `360 Hz`, **Clarity** @ `3.1 kHz`, **Air & Sparkle** @ `8.2 kHz` high-shelf), an adjustable **Soften Sharp 'S' Sounds** De-Esser (`0–100%`), and a 1-click **`Reset Flat`** action (automatically persisted in `settings.json` and `.pipedown` backups).
+
 ## v1.1.3 — Plain-English UI Overhaul, Quick Mic Mute, Power Saver Status Pill & About Page
 
 - **Human-First Plain-English Interface:**

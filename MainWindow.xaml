@@ -593,7 +593,7 @@
                         <!-- TAB 2: SOUND -->
                         <StackPanel x:Name="PaneDsp" Visibility="Collapsed">
                             <TextBlock Text="WHAT KIND OF MIC DO YOU USE?" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" Margin="4,0,0,7"/>
-                            <Border Background="#161618" BorderBrush="#10FFFFFF" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,0,15">
+                            <Border Background="#161618" BorderBrush="#10FFFFFF" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,0,14">
                                 <UniformGrid Columns="4">
                                     <RadioButton x:Name="MicHeadsetRadio" GroupName="MicTypeGroup" Style="{StaticResource AppleSegmentedRadioStyle}" Tag="Headset" Content="Headset"
                                                  ToolTip="Gaming or office headset mic close to your mouth" IsChecked="True" Click="MicTypeRadio_Click"/>
@@ -604,6 +604,115 @@
                                     <RadioButton x:Name="MicLaptopRadio" GroupName="MicTypeGroup" Style="{StaticResource AppleSegmentedRadioStyle}" Tag="LaptopWebcam" Content="Laptop"
                                                  ToolTip="Built-in laptop, monitor, or webcam microphone" Click="MicTypeRadio_Click"/>
                                 </UniformGrid>
+                            </Border>
+
+                            <!-- Voice Tone Styles + Collapsible Custom EQ (Advanced) -->
+                            <Grid Margin="4,0,4,7">
+                                <TextBlock Text="VOICE TONE &amp; EQ" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                <Button x:Name="SoundEqListenBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="9,3.5" FontSize="11"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        ToolTip="Hear your voice live in your headphones while trying tone presets or tuning EQ"
+                                        Click="MonitorToggleBtn_Click">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Path Data="M3,14 H6 A2,2 0 0,1 8,16 V19 A2,2 0 0,1 6,21 H5 A2,2 0 0,1 3,19 V12 A9,9 0 0,1 21,12 V19 A2,2 0 0,1 19,21 H18 A2,2 0 0,1 16,19 V16 A2,2 0 0,1 18,14 H21"
+                                              Width="11" Height="11" Stretch="Uniform"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Margin="0,0,4.5,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="SoundEqListenLabel" Text="Listen" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+
+                            <Border Background="#161618" BorderBrush="#10FFFFFF" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,0,9">
+                                <UniformGrid Columns="4">
+                                    <RadioButton x:Name="ToneNaturalRadio" GroupName="VoiceToneGroup" Style="{StaticResource AppleSegmentedRadioStyle}" Tag="Natural" Content="Natural"
+                                                 ToolTip="Clean and true to your real voice" IsChecked="True" Click="TonePresetRadio_Click"/>
+                                    <RadioButton x:Name="ToneWarmRadio" GroupName="VoiceToneGroup" Style="{StaticResource AppleSegmentedRadioStyle}" Tag="WarmPodcast" Content="Warm Podcast"
+                                                 ToolTip="Rich radio chest warmth with less boxiness — makes headset mics sound fuller" Click="TonePresetRadio_Click"/>
+                                    <RadioButton x:Name="ToneCrispRadio" GroupName="VoiceToneGroup" Style="{StaticResource AppleSegmentedRadioStyle}" Tag="CrispCallouts" Content="Crisp Callouts"
+                                                 ToolTip="Extra word clarity so fast callouts cut cleanly through loud game explosions" Click="TonePresetRadio_Click"/>
+                                    <RadioButton x:Name="ToneSmoothRadio" GroupName="VoiceToneGroup" Style="{StaticResource AppleSegmentedRadioStyle}" Tag="SmoothDeep" Content="Smooth &amp; Deep"
+                                                 ToolTip="Deeper low end with zero harshness — smooth and relaxed late at night" Click="TonePresetRadio_Click"/>
+                                </UniformGrid>
+                            </Border>
+
+                            <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <Grid Margin="15,11">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="Custom EQ (Advanced)" FontSize="12.3" FontWeight="Medium" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="CustomEqSummaryText" Text="·  Natural" FontSize="11.5" Foreground="#8E8E93" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button x:Name="ResetCustomEqBtn" Style="{StaticResource AppleLinkButtonStyle}" Foreground="#8E8E93"
+                                                    FontSize="11.3" Content="Reset Flat" Margin="0,0,12,0" Visibility="Collapsed"
+                                                    ToolTip="Reset all EQ bands back to flat (Natural)"
+                                                    Click="ResetCustomEqBtn_Click"/>
+                                            <Button x:Name="ToggleCustomEqDrawerBtn" Style="{StaticResource AppleLinkButtonStyle}" FontSize="11.5"
+                                                    Content="Tune Manually ▾" ToolTip="Open 4-band vocal equalizer and sharp 'S' smoother"
+                                                    Click="ToggleCustomEqDrawerBtn_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel x:Name="CustomEqDrawerPanel" Visibility="Collapsed" Margin="16,0,16,14">
+                                        <Border Height="1" Background="#12FFFFFF" Margin="0,0,0,12"/>
+
+                                        <!-- Band 1: Warmth (Low Chest) -->
+                                        <Grid Margin="0,0,0,2" ToolTip="Adds rich chest fullness and radio warmth to thinner mics">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Warmth" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                                <TextBlock Text="  ·   fuller, deeper chest tone" FontSize="11" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="ValEqWarmthText" Text="0.0 dB" FontSize="11.8" FontWeight="SemiBold" Foreground="#0A84FF" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderEqWarmth" Style="{StaticResource AppleSliderStyle}" Minimum="-6" Maximum="6" Value="0"
+                                                ValueChanged="CustomEqSlider_ValueChanged" Margin="0,0,0,9"/>
+
+                                        <!-- Band 2: Body & Boxiness -->
+                                        <Grid Margin="0,0,0,2" ToolTip="Pull left (-dB) to clear muffled or nasal sound; push right (+dB) for extra thickness">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Body / Mud" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                                <TextBlock Text="  ·   lower to clear muffled sound" FontSize="11" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="ValEqMudText" Text="0.0 dB" FontSize="11.8" FontWeight="SemiBold" Foreground="#0A84FF" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderEqMud" Style="{StaticResource AppleSliderStyle}" Minimum="-6" Maximum="6" Value="0"
+                                                ValueChanged="CustomEqSlider_ValueChanged" Margin="0,0,0,9"/>
+
+                                        <!-- Band 3: Clarity -->
+                                        <Grid Margin="0,0,0,2" ToolTip="Makes consonants and callouts stand out clearly over loud game audio">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Clarity" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                                <TextBlock Text="  ·   crisp words that cut through" FontSize="11" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="ValEqClarityText" Text="0.0 dB" FontSize="11.8" FontWeight="SemiBold" Foreground="#0A84FF" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderEqClarity" Style="{StaticResource AppleSliderStyle}" Minimum="-6" Maximum="6" Value="0"
+                                                ValueChanged="CustomEqSlider_ValueChanged" Margin="0,0,0,9"/>
+
+                                        <!-- Band 4: Air & Sparkle -->
+                                        <Grid Margin="0,0,0,2" ToolTip="Adds an open, airy studio finish to the top of your voice">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Air &amp; Sparkle" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                                <TextBlock Text="  ·   bright, open studio finish" FontSize="11" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="ValEqAirText" Text="0.0 dB" FontSize="11.8" FontWeight="SemiBold" Foreground="#0A84FF" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderEqAir" Style="{StaticResource AppleSliderStyle}" Minimum="-6" Maximum="6" Value="0"
+                                                ValueChanged="CustomEqSlider_ValueChanged" Margin="0,0,0,10"/>
+
+                                        <Border Height="1" Background="#12FFFFFF" Margin="0,1,0,10"/>
+
+                                        <!-- Soften Sharp 'S' Sounds -->
+                                        <Grid Margin="0,0,0,2" ToolTip="Tames sharp S and T sounds so boosting Clarity or Air never sounds piercing">
+                                            <TextBlock Text="Soften Sharp 'S' Sounds" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock x:Name="ValEqDeEssText" Text="45%" FontSize="11.8" FontWeight="SemiBold" Foreground="#D1D1D6" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderEqDeEss" Style="{StaticResource AppleSliderStyle}" Minimum="0" Maximum="100" Value="45"
+                                                ValueChanged="CustomEqSlider_ValueChanged"/>
+                                    </StackPanel>
+                                </StackPanel>
                             </Border>
 
                             <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Padding="16,14">
@@ -1006,7 +1115,7 @@
                                     <Grid Margin="15,12">
                                         <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                             <TextBlock Text="App Updates" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
-                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.1.3 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.1.4 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <Button x:Name="CheckUpdatesBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="11,6" FontSize="11.5"
                                                 Content="Check Now" ToolTip="Check online for a newer version of PipeDown"
@@ -1017,7 +1126,7 @@
                             </Border>
 
                             <Grid Margin="4,4,4,0">
-                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.1.3 · Safe Mic Recovery On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.1.4 · Safe Mic Recovery On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
                                 <Button Style="{StaticResource AppleDangerTextButtonStyle}" Content="Quit PipeDown"
                                         ToolTip="Close PipeDown completely and switch Windows back to your normal mic"
                                         HorizontalAlignment="Right" VerticalAlignment="Center" Click="FullExitButton_Click"/>
@@ -1037,7 +1146,7 @@
                                     </Border>
 
                                     <TextBlock Text="PipeDown" FontSize="20" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Center"/>
-                                    <TextBlock x:Name="AboutVersionText" Text="Version 1.1.3" FontSize="12" Foreground="#8E8E93"
+                                    <TextBlock x:Name="AboutVersionText" Text="Version 1.1.4" FontSize="12" Foreground="#8E8E93"
                                                HorizontalAlignment="Center" Margin="0,3,0,10"/>
                                     <TextBlock Text="Keeps your voice crystal clear in Discord and games while blocking other people talking in the same room — running 100% privately on your PC."
                                                FontSize="12" Foreground="#AEAEB2" TextAlignment="Center" TextWrapping="Wrap" LineHeight="17.5" MaxWidth="390"/>

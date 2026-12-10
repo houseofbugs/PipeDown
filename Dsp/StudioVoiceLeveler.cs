@@ -34,12 +34,32 @@ public sealed class StudioVoiceLeveler
     private float _ax1, _ax2, _ay1, _ay2;
     private float _deEssThresh = 0.14f;
 
+    // 4-Band User Vocal EQ Cascade (135 Hz Warmth, 360 Hz Body/Mud, 3.1 kHz Clarity, 8.2 kHz High-Shelf Air)
+    private float _cachedWarmthDb = float.NaN;
+    private float _cachedMudDb = float.NaN;
+    private float _cachedClarityDb = float.NaN;
+    private float _cachedAirDb = float.NaN;
+    private bool _userEqActive;
+
+    private float _uWarmB0 = 1f, _uWarmB1, _uWarmB2, _uWarmA1, _uWarmA2;
+    private float _uwx1, _uwx2, _uwy1, _uwy2;
+
+    private float _uMudB0 = 1f, _uMudB1, _uMudB2, _uMudA1, _uMudA2;
+    private float _umx1, _umx2, _umy1, _umy2;
+
+    private float _uClarB0 = 1f, _uClarB1, _uClarB2, _uClarA1, _uClarA2;
+    private float _ucx1, _ucx2, _ucy1, _ucy2;
+
+    private float _uAirB0 = 1f, _uAirB1, _uAirB2, _uAirA1, _uAirA2;
+    private float _uax1, _uax2, _uay1, _uay2;
+
     public float CurrentAgcGainDb => _agcGainDb;
 
     public StudioVoiceLeveler()
     {
         (_whispB0, _whispB1, _whispB2, _whispA1, _whispA2) = ComputePeakingEq(2650.0, 0.90, +2.8);
         UpdateMicProfile(MicrophoneType.Headset);
+        UpdateUserEqCoefficients(0f, 0f, 0f, 0f);
     }
 
     private void UpdateMicProfile(MicrophoneType micType)
@@ -76,6 +96,9 @@ public sealed class StudioVoiceLeveler
 
     private static (float b0, float b1, float b2, float a1, float a2) ComputePeakingEq(double freqHz, double q, double gainDb)
     {
+        if (Math.Abs(gainDb) < 0.03)
+            return (1f, 0f, 0f, 0f, 0f);
+
         double A = Math.Pow(10.0, gainDb / 40.0);
         double w0 = 2.0 * Math.PI * freqHz / SampleRate;
         double cosW = Math.Cos(w0);
@@ -91,6 +114,46 @@ public sealed class StudioVoiceLeveler
         );
     }
 
+    private static (float b0, float b1, float b2, float a1, float a2) ComputeHighShelfEq(double freqHz, double slope, double gainDb)
+    {
+        if (Math.Abs(gainDb) < 0.03)
+            return (1f, 0f, 0f, 0f, 0f);
+
+        double A = Math.Pow(10.0, gainDb / 40.0);
+        double w0 = 2.0 * Math.PI * freqHz / SampleRate;
+        double cosW = Math.Cos(w0);
+        double sinW = Math.Sin(w0);
+        double alpha = sinW / 2.0 * Math.Sqrt((A + 1.0 / A) * (1.0 / slope - 1.0) + 2.0);
+        double twoSqrtAAlpha = 2.0 * Math.Sqrt(A) * alpha;
+
+        double a0 = (A + 1.0) - (A - 1.0) * cosW + twoSqrtAAlpha;
+        return (
+            (float)(A * ((A + 1.0) + (A - 1.0) * cosW + twoSqrtAAlpha) / a0),
+            (float)(-2.0 * A * ((A - 1.0) + (A + 1.0) * cosW) / a0),
+            (float)(A * ((A + 1.0) + (A - 1.0) * cosW - twoSqrtAAlpha) / a0),
+            (float)(-2.0 * ((A - 1.0) - (A + 1.0) * cosW) / a0),
+            (float)(-(((A + 1.0) - (A - 1.0) * cosW - twoSqrtAAlpha) / a0))
+        );
+    }
+
+    private void UpdateUserEqCoefficients(float warmthDb, float mudDb, float clarityDb, float airDb)
+    {
+        _cachedWarmthDb = warmthDb;
+        _cachedMudDb = mudDb;
+        _cachedClarityDb = clarityDb;
+        _cachedAirDb = airDb;
+
+        _userEqActive = MathF.Abs(warmthDb) >= 0.05f ||
+                        MathF.Abs(mudDb) >= 0.05f ||
+                        MathF.Abs(clarityDb) >= 0.05f ||
+                        MathF.Abs(airDb) >= 0.05f;
+
+        (_uWarmB0, _uWarmB1, _uWarmB2, _uWarmA1, _uWarmA2) = ComputePeakingEq(135.0, 0.80, warmthDb);
+        (_uMudB0, _uMudB1, _uMudB2, _uMudA1, _uMudA2) = ComputePeakingEq(360.0, 1.05, mudDb);
+        (_uClarB0, _uClarB1, _uClarB2, _uClarA1, _uClarA2) = ComputePeakingEq(3100.0, 0.88, clarityDb);
+        (_uAirB0, _uAirB1, _uAirB2, _uAirA1, _uAirA2) = ComputeHighShelfEq(8200.0, 0.85, airDb);
+    }
+
     public void ProcessHop(
         Span<float> samples,
         bool isUserSpeakingActively,
@@ -98,13 +161,32 @@ public sealed class StudioVoiceLeveler
         bool studioTonePolish,
         MicrophoneType micType,
         bool whisperBoost = false,
-        bool clutchScreamTamer = true)
+        bool clutchScreamTamer = true,
+        float eqWarmthDb = 0f,
+        float eqBodyMudDb = 0f,
+        float eqClarityDb = 0f,
+        float eqAirDb = 0f,
+        float eqDeEsserAmount = 0.45f)
     {
         if (samples.IsEmpty)
             return;
 
         if (micType != _cachedMicType)
             UpdateMicProfile(micType);
+
+        float clampedWarmth = Math.Clamp(eqWarmthDb, -8f, 8f);
+        float clampedMud = Math.Clamp(eqBodyMudDb, -8f, 8f);
+        float clampedClarity = Math.Clamp(eqClarityDb, -8f, 8f);
+        float clampedAir = Math.Clamp(eqAirDb, -8f, 8f);
+        float deEssAmt = Math.Clamp(eqDeEsserAmount, 0f, 1f);
+
+        if (MathF.Abs(clampedWarmth - _cachedWarmthDb) > 0.02f ||
+            MathF.Abs(clampedMud - _cachedMudDb) > 0.02f ||
+            MathF.Abs(clampedClarity - _cachedClarityDb) > 0.02f ||
+            MathF.Abs(clampedAir - _cachedAirDb) > 0.02f)
+        {
+            UpdateUserEqCoefficients(clampedWarmth, clampedMud, clampedClarity, clampedAir);
+        }
 
         float sumSq = 0f;
         for (int i = 0; i < samples.Length; i++)
@@ -177,7 +259,30 @@ public sealed class StudioVoiceLeveler
                 _ax2 = _ax1; _ax1 = b;
                 _ay2 = _ay1; _ay1 = a;
                 s = a;
+            }
 
+            if (_userEqActive)
+            {
+                float u1 = _uWarmB0 * s + _uWarmB1 * _uwx1 + _uWarmB2 * _uwx2 + _uWarmA1 * _uwy1 + _uWarmA2 * _uwy2;
+                _uwx2 = _uwx1; _uwx1 = s;
+                _uwy2 = _uwy1; _uwy1 = u1;
+
+                float u2 = _uMudB0 * u1 + _uMudB1 * _umx1 + _uMudB2 * _umx2 + _uMudA1 * _umy1 + _uMudA2 * _umy2;
+                _umx2 = _umx1; _umx1 = u1;
+                _umy2 = _umy1; _umy1 = u2;
+
+                float u3 = _uClarB0 * u2 + _uClarB1 * _ucx1 + _uClarB2 * _ucx2 + _uClarA1 * _ucy1 + _uClarA2 * _ucy2;
+                _ucx2 = _ucx1; _ucx1 = u2;
+                _ucy2 = _ucy1; _ucy1 = u3;
+
+                float u4 = _uAirB0 * u3 + _uAirB1 * _uax1 + _uAirB2 * _uax2 + _uAirA1 * _uay1 + _uAirA2 * _uay2;
+                _uax2 = _uax1; _uax1 = u3;
+                _uay2 = _uay1; _uay1 = u4;
+                s = u4;
+            }
+
+            if ((studioTonePolish || _userEqActive) && deEssAmt > 0.02f)
+            {
                 float sib = s - _deEssHpState;
                 _deEssHpState += 0.48f * sib;
                 float absSib = MathF.Abs(sib);
@@ -185,10 +290,13 @@ public sealed class StudioVoiceLeveler
                     ? 0.85f * _deEssEnv + 0.15f * absSib
                     : 0.992f * _deEssEnv + 0.008f * absSib;
 
-                if (_deEssEnv > _deEssThresh)
+                float effDeEssThresh = _deEssThresh * (1.35f - 0.72f * deEssAmt);
+                if (_deEssEnv > effDeEssThresh)
                 {
-                    float sibReduce = Math.Clamp(_deEssThresh / _deEssEnv, 0.45f, 1.0f);
-                    s -= sib * (1.0f - sibReduce) * 0.65f;
+                    float minFloor = 0.65f - 0.35f * deEssAmt;
+                    float sibReduce = Math.Clamp(effDeEssThresh / _deEssEnv, minFloor, 1.0f);
+                    float depth = 0.30f + 0.55f * deEssAmt;
+                    s -= sib * (1.0f - sibReduce) * depth;
                 }
             }
 

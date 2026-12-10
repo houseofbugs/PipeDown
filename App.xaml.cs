@@ -490,6 +490,32 @@ public partial class App : System.Windows.Application
                 return 12;
             }
 
+            // Verify 4-Band Vocal EQ + De-Esser (Warmth +6 dB @ 135 Hz boosts low chest vs -6 dB cut, zero NaN/Inf)
+            var eqBoostLeveler = new StudioVoiceLeveler();
+            var eqCutLeveler = new StudioVoiceLeveler();
+            float[] lowChestBoost = new float[256];
+            float[] lowChestCut = new float[256];
+            for (int h = 0; h < 20; h++)
+            {
+                for (int i = 0; i < 256; i++)
+                {
+                    float s = 0.06f * MathF.Sin(2.0f * MathF.PI * 135.0f * (h * 256 + i) / 48000.0f);
+                    lowChestBoost[i] = s;
+                    lowChestCut[i] = s;
+                }
+                eqBoostLeveler.ProcessHop(lowChestBoost, true, 0f, false, MicrophoneType.Headset, false, false, eqWarmthDb: +6.0f, eqBodyMudDb: -2.0f, eqClarityDb: +3.0f, eqAirDb: +2.0f, eqDeEsserAmount: 0.65f);
+                eqCutLeveler.ProcessHop(lowChestCut, true, 0f, false, MicrophoneType.Headset, false, false, eqWarmthDb: -6.0f, eqBodyMudDb: 0f, eqClarityDb: 0f, eqAirDb: 0f, eqDeEsserAmount: 0.45f);
+            }
+            float boostedPeak = lowChestBoost.Max(MathF.Abs);
+            float cutPeak = lowChestCut.Max(MathF.Abs);
+            Log($"[PipeDown Check] 4-Band Custom Vocal EQ (135 Hz +6 dB vs -6 dB): BoostPeak={boostedPeak:F4} vs CutPeak={cutPeak:F4}");
+            if (lowChestBoost.Any(float.IsNaN) || boostedPeak <= cutPeak * 2.2f)
+            {
+                Log("[PipeDown Check] FAILED: 4-Band Custom Vocal EQ response check failed!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 14;
+            }
+
             // Feed 10.3 seconds of silence to verify Zero-Watt Eco Idle GPU Sleep engages, then wakes instantaneously on speech!
             cfg.EcoIdleGpuSleep = true;
             proc.UpdateSettings(cfg);

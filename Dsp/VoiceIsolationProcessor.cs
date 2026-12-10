@@ -631,7 +631,12 @@ public sealed class VoiceIsolationProcessor : IDisposable
                     settings.StudioTonePolish,
                     settings.MicType,
                     settings.WhisperBoostEnabled,
-                    settings.ClutchScreamTamer);
+                    settings.ClutchScreamTamer,
+                    settings.EqWarmthDb,
+                    settings.EqBodyMudDb,
+                    settings.EqClarityDb,
+                    settings.EqAirDb,
+                    settings.EqDeEsserAmount);
             }
         }
 
