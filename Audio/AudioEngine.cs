@@ -29,7 +29,9 @@ public sealed class AudioEngine : IDisposable
     private volatile string? _outputCableDeviceId;
     private volatile string? _monitorDeviceId;
     private volatile bool _monitorEnabled;
+    private volatile bool _micMuted;
     private volatile bool _isMicDisconnectedWaiting;
+    private volatile bool _isMicPrivacyBlocked;
 
     // One-shot A/B buffer playback over headphones
     private volatile float[]? _clipSamples;
@@ -39,6 +41,7 @@ public sealed class AudioEngine : IDisposable
     public AudioEndpointWatcher EndpointWatcher => _endpointWatcher;
     public bool IsRunning => _running;
     public bool IsMicDisconnectedWaiting => _isMicDisconnectedWaiting;
+    public bool IsMicPrivacyBlocked => _isMicPrivacyBlocked;
     public string? ActiveInputDeviceId => _inputDeviceId;
 
     public bool GamingBufferMode
@@ -51,6 +54,12 @@ public sealed class AudioEngine : IDisposable
     {
         get => _monitorEnabled;
         set => _monitorEnabled = value;
+    }
+
+    public bool MicMuted
+    {
+        get => _micMuted;
+        set => _micMuted = value;
     }
 
     public string? ActiveError { get; private set; }
@@ -80,11 +89,12 @@ public sealed class AudioEngine : IDisposable
         _outputCableDeviceId = outputCableDeviceId;
         _monitorDeviceId = monitorHeadphonesId;
         _isMicDisconnectedWaiting = false;
+        _isMicPrivacyBlocked = false;
         ActiveError = null;
 
         if (string.IsNullOrWhiteSpace(_inputDeviceId))
         {
-            ActiveError = "No physical microphone selected.";
+            ActiveError = "No microphone selected";
             return;
         }
 
@@ -316,14 +326,16 @@ public sealed class AudioEngine : IDisposable
         }
     }
 
-    private static bool InitializeFloat48k(IAudioClient client, int channels, uint flags, long durationHns)
+    private const int HrAccessDenied = unchecked((int)0x80070005);
+
+    private static bool InitializeFloat48k(IAudioClient client, int channels, uint flags, long durationHns, out int hr)
     {
         WaveFormatEx fmt = WaveFormatEx.CreateIeeeFloat(TargetSampleRate, channels);
         IntPtr fmtPtr = Marshal.AllocHGlobal(Marshal.SizeOf<WaveFormatEx>());
         try
         {
             Marshal.StructureToPtr(fmt, fmtPtr, false);
-            int hr = client.Initialize(AudioClientShareMode.Shared, flags, durationHns, 0, fmtPtr, IntPtr.Zero);
+            hr = client.Initialize(AudioClientShareMode.Shared, flags, durationHns, 0, fmtPtr, IntPtr.Zero);
             return hr == 0;
         }
         finally
@@ -331,6 +343,9 @@ public sealed class AudioEngine : IDisposable
             Marshal.FreeHGlobal(fmtPtr);
         }
     }
+
+    private static bool InitializeFloat48k(IAudioClient client, int channels, uint flags, long durationHns)
+        => InitializeFloat48k(client, channels, flags, durationHns, out _);
 
     /// <summary>
     /// Outer hot-plug supervisor loop with MMCSS "Pro Audio" priority:
@@ -458,8 +473,14 @@ public sealed class AudioEngine : IDisposable
                 return true;
 
             Guid iidClient = WasapiGuids.IID_IAudioClient;
-            if (capDevice.Activate(ref iidClient, NativeMethods.CLSCTX_ALL, IntPtr.Zero, out object clientObj) != 0 ||
-                clientObj is not IAudioClient cClient)
+            int hrAct = capDevice.Activate(ref iidClient, NativeMethods.CLSCTX_ALL, IntPtr.Zero, out object clientObj);
+            if (hrAct == HrAccessDenied)
+            {
+                _isMicPrivacyBlocked = true;
+                ActiveError = "Mic blocked by Windows Privacy";
+                return false;
+            }
+            if (hrAct != 0 || clientObj is not IAudioClient cClient)
             {
                 return true;
             }
@@ -472,22 +493,50 @@ public sealed class AudioEngine : IDisposable
 
             long capBufferHns = 100_0000; // 100 ms shared capture buffer absorbs OS/game stalls
             int capChannels = 1;
-            if (!InitializeFloat48k(capClient, 1, capFlags, capBufferHns))
+            if (!InitializeFloat48k(capClient, 1, capFlags, capBufferHns, out int hrInit))
             {
-                capChannels = 2;
-                if (!InitializeFloat48k(capClient, 2, capFlags, capBufferHns))
+                if (hrInit == HrAccessDenied)
                 {
+                    _isMicPrivacyBlocked = true;
+                    ActiveError = "Mic blocked by Windows Privacy";
+                    return false;
+                }
+
+                capChannels = 2;
+                if (!InitializeFloat48k(capClient, 2, capFlags, capBufferHns, out hrInit))
+                {
+                    if (hrInit == HrAccessDenied)
+                    {
+                        _isMicPrivacyBlocked = true;
+                        ActiveError = "Mic blocked by Windows Privacy";
+                        return false;
+                    }
+
                     capFlags = NativeMethods.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | NativeMethods.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
                     captureEvent.Dispose();
                     captureEvent = null;
 
                     capChannels = 1;
-                    if (!InitializeFloat48k(capClient, 1, capFlags, capBufferHns))
+                    if (!InitializeFloat48k(capClient, 1, capFlags, capBufferHns, out hrInit))
                     {
-                        capChannels = 2;
-                        if (!InitializeFloat48k(capClient, 2, capFlags, capBufferHns))
+                        if (hrInit == HrAccessDenied)
                         {
-                            ActiveError = "Microphone driver rejected standard 48 kHz WASAPI shared capture.";
+                            _isMicPrivacyBlocked = true;
+                            ActiveError = "Mic blocked by Windows Privacy";
+                            return false;
+                        }
+
+                        capChannels = 2;
+                        if (!InitializeFloat48k(capClient, 2, capFlags, capBufferHns, out hrInit))
+                        {
+                            if (hrInit == HrAccessDenied)
+                            {
+                                _isMicPrivacyBlocked = true;
+                                ActiveError = "Mic blocked by Windows Privacy";
+                                return false;
+                            }
+
+                            ActiveError = "Couldn't open this microphone — try picking another mic";
                             return false;
                         }
                     }
@@ -502,7 +551,7 @@ public sealed class AudioEngine : IDisposable
             Guid iidCap = WasapiGuids.IID_IAudioCaptureClient;
             if (capClient.GetService(ref iidCap, out object capObj) != 0 || capObj is not IAudioCaptureClient cService)
             {
-                ActiveError = "Could not initialize WASAPI capture service.";
+                ActiveError = "Couldn't start listening to this microphone";
                 return false;
             }
             capService = cService;
@@ -512,7 +561,14 @@ public sealed class AudioEngine : IDisposable
                 cableEndpoint = WasapiRenderEndpoint.Open(_outputCableDeviceId);
             }
 
-            if (capClient.Start() != 0)
+            int hrStart = capClient.Start();
+            if (hrStart == HrAccessDenied)
+            {
+                _isMicPrivacyBlocked = true;
+                ActiveError = "Mic blocked by Windows Privacy";
+                return false;
+            }
+            if (hrStart != 0)
                 return true;
 
             // Dedicated DSP + ONNX inference worker thread so heavy DX12/GPU frames never stall WASAPI packet draining
@@ -567,6 +623,8 @@ public sealed class AudioEngine : IDisposable
 
             bool primed = false;
             bool needFadeIn = false;
+            float muteEnvelope = _micMuted ? 0f : 1f;
+            const float muteRampStep = 1.0f / 240.0f; // Clickless 5 ms ramp at 48 kHz
             long lastPresenceCheckStamp = Stopwatch.GetTimestamp();
             long oneSecondTicks = Stopwatch.Frequency;
             Interlocked.Exchange(ref _topologyDirtyFlag, 0);
@@ -695,6 +753,20 @@ public sealed class AudioEngine : IDisposable
                         }
                     }
 
+                    // Clickless Quick Mic Mute ("Cough / Talk Privately") silences outbound stream across Discord & all games
+                    float targetMuteGain = _micMuted ? 0f : 1f;
+                    if (muteEnvelope != targetMuteGain || targetMuteGain == 0f)
+                    {
+                        for (int k = 0; k < frames; k++)
+                        {
+                            if (muteEnvelope < targetMuteGain)
+                                muteEnvelope = MathF.Min(1f, muteEnvelope + muteRampStep);
+                            else if (muteEnvelope > targetMuteGain)
+                                muteEnvelope = MathF.Max(0f, muteEnvelope - muteRampStep);
+                            monoOut[k] *= muteEnvelope;
+                        }
+                    }
+
                     if (cableEndpoint != null && !cableEndpoint.WriteMonoSamples(monoOut.AsSpan(0, frames)))
                     {
                         cableEndpoint.Dispose();
@@ -744,13 +816,19 @@ public sealed class AudioEngine : IDisposable
 
             return false;
         }
+        catch (COMException ex) when (ex.HResult == HrAccessDenied)
+        {
+            _isMicPrivacyBlocked = true;
+            ActiveError = "Mic blocked by Windows Privacy";
+            return false;
+        }
         catch (COMException)
         {
             return true;
         }
-        catch (Exception ex)
+        catch
         {
-            ActiveError = $"Audio stream error: {ex.Message}";
+            ActiveError = "Microphone interrupted — click Refresh in Devices";
             return false;
         }
         finally

@@ -9,7 +9,9 @@ public enum HotkeyAction
     ToggleIsolation = 1,
     PresetFullMuzzle = 2,
     PresetSelectiveHearing = 3,
-    PresetPoliteNod = 4
+    PresetPoliteNod = 4,
+    ToggleMicMute = 5,
+    ToggleWhisperBoost = 6
 }
 
 /// <summary>
@@ -106,7 +108,7 @@ public sealed class GlobalHotkeyManager : IDisposable
     private IntPtr _rawBufferPtr;
     private const uint RawBufferCapacity = 128;
 
-    private readonly List<HotkeyBinding> _bindings = new(4);
+    private readonly List<HotkeyBinding> _bindings = new(6);
     private readonly bool[] _vkDown = new bool[256];
     private readonly long[] _lastMakeTick = new long[256];
     private bool _disposed;
@@ -120,12 +122,16 @@ public sealed class GlobalHotkeyManager : IDisposable
         string? toggleIso,
         string? presetFullMuzzle,
         string? presetSelectiveHearing,
-        string? presetPoliteNod)
+        string? presetPoliteNod,
+        string? toggleMicMute = null,
+        string? toggleWhisperBoost = null)
     {
         if (_disposed) return;
 
         _bindings.Clear();
         TryAddBinding(HotkeyAction.ToggleIsolation, toggleIso);
+        TryAddBinding(HotkeyAction.ToggleMicMute, toggleMicMute);
+        TryAddBinding(HotkeyAction.ToggleWhisperBoost, toggleWhisperBoost);
         TryAddBinding(HotkeyAction.PresetFullMuzzle, presetFullMuzzle);
         TryAddBinding(HotkeyAction.PresetSelectiveHearing, presetSelectiveHearing);
         TryAddBinding(HotkeyAction.PresetPoliteNod, presetPoliteNod);

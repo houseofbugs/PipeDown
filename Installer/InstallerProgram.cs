@@ -14,14 +14,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("PipeDown Setup")]
 [assembly: AssemblyProduct("PipeDown")]
 [assembly: AssemblyDescription("PipeDown Offline Self-Contained Windows x64 Installer")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyVersion("1.1.3.0")]
+[assembly: AssemblyFileVersion("1.1.3.0")]
 
 namespace PipeDownSetup
 {
     internal static class Program
     {
-        public const string AppVersion = "1.1.2";
+        public const string AppVersion = "1.1.3";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
@@ -356,8 +356,8 @@ namespace PipeDownSetup
             Label lblSub = new Label
             {
                 Text = _isUpdateMode
-                    ? "Existing installation found — updating binaries while preserving voice profiles & calibration."
-                    : "Self-contained offline install (includes .NET 9 runtime, VoxLock v2 FP16 & WeSpeaker CAM++).",
+                    ? "Updating PipeDown while keeping all of your saved voices and settings."
+                    : "Everything included — runs 100% privately on your PC with nothing extra to download.",
                 Font = new Font("Segoe UI", 8.8f),
                 ForeColor = Color.FromArgb(174, 174, 178),
                 Location = new Point(88, 46),
@@ -374,7 +374,7 @@ namespace PipeDownSetup
             Panel pathCard = CreateCard(22, curY, 536, 96);
             Label lblPathHeader = new Label
             {
-                Text = _isUpdateMode ? "Installed application folder:" : "Installation folder (per-user, no admin required):",
+                Text = _isUpdateMode ? "Installed folder:" : "Where to install PipeDown (no administrator password needed):",
                 Font = new Font("Segoe UI", 9.8f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(245, 245, 247),
                 AutoSize = true,
@@ -413,7 +413,7 @@ namespace PipeDownSetup
 
             Label lblSpace = new Label
             {
-                Text = "Offline self-contained package (~260 MB installed, zero prerequisites required).",
+                Text = "Ready to use right away (~260 MB on disk, nothing else required).",
                 Font = new Font("Segoe UI", 8.5f),
                 ForeColor = Color.FromArgb(142, 142, 147),
                 AutoSize = true,
@@ -601,7 +601,7 @@ namespace PipeDownSetup
 
             try
             {
-                SetStatus("Closing any running PipeDown instance...", 5);
+                SetStatus("Closing PipeDown so files can be updated...", 5);
                 await Task.Run(() =>
                 {
                     foreach (Process p in Process.GetProcessesByName("PipeDown"))
@@ -620,7 +620,7 @@ namespace PipeDownSetup
                     }
                 });
 
-                SetStatus("Extracting self-contained PipeDown files...", 10);
+                SetStatus("Unpacking PipeDown...", 10);
                 await Task.Run(() =>
                 {
                     Program.ExtractPayloadToDirectory(targetDir, (name, pct) =>

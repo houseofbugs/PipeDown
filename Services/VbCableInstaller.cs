@@ -57,6 +57,19 @@ public static class VbCableInstaller
         catch { }
     }
 
+    public static void OpenWindowsMicPrivacySettings()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "ms-settings:privacy-microphone",
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
     public static bool IsPinnedOfficialDownloadUrl(string? candidateUrl)
     {
         if (string.IsNullOrWhiteSpace(candidateUrl))
@@ -87,13 +100,13 @@ public static class VbCableInstaller
             string localZip = BundledDriverZipPath;
             if (File.Exists(localZip))
             {
-                status?.Report("Using bundled offline VB-Audio Virtual Cable package...");
+                status?.Report("Preparing included virtual microphone installer...");
                 bytes = await File.ReadAllBytesAsync(localZip);
             }
 
             if (bytes == null || bytes.Length < 100_000)
             {
-                status?.Report("Downloading official VB-Cable package from download.vb-audio.com...");
+                status?.Report("Downloading virtual microphone from vb-audio.com...");
 
                 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("PipeDown/1.0 (Windows NT 10.0; Win64; x64)");
@@ -132,11 +145,11 @@ public static class VbCableInstaller
 
             if (bytes == null || bytes.Length < 100_000)
             {
-                return (false, "Could not download VB-Cable from download.vb-audio.com. Use 'Open VB-Audio Website' to install manually.");
+                return (false, "Couldn't download the virtual microphone from vb-audio.com. Click 'Visit vb-audio.com' to install it directly.");
             }
 
             await File.WriteAllBytesAsync(zipPath, bytes);
-            status?.Report("Extracting and verifying VB-Audio digital signature...");
+            status?.Report("Checking publisher safety signature...");
             ZipFile.ExtractToDirectory(zipPath, tempDir, overwriteFiles: true);
 
             string setupExe = Path.Combine(tempDir, "VBCABLE_Setup_x64.exe");
@@ -144,16 +157,16 @@ public static class VbCableInstaller
             {
                 string? found = Directory.GetFiles(tempDir, "VBCABLE_Setup_x64.exe", SearchOption.AllDirectories).FirstOrDefault();
                 if (found == null)
-                    return (false, "VBCABLE_Setup_x64.exe was not found inside the downloaded archive.");
+                    return (false, "The downloaded virtual microphone package was incomplete. Please try again.");
                 setupExe = found;
             }
 
             if (!VerifyVbAudioAuthenticodeSignature(setupExe, out string sigError))
             {
-                return (false, $"Security check blocked installer: {sigError}");
+                return (false, $"Windows couldn't verify the installer's publisher signature ({sigError})");
             }
 
-            status?.Report("Signature verified. Installing PipeDown Virtual Mic (UAC prompt)...");
+            status?.Report("Installing PipeDown Microphone (click Yes if Windows asks)...");
             string? selfExe = Environment.ProcessPath;
             bool canUseElevatedHelper = !string.IsNullOrWhiteSpace(selfExe) &&
                                         File.Exists(selfExe) &&
@@ -187,19 +200,19 @@ public static class VbCableInstaller
                 }
                 bool clearlyNamed = AudioDeviceManager.AreVbCableEndpointsNamedClearly();
                 return (true, clearlyNamed
-                    ? $"Ready! Virtual microphone named '{AudioDeviceManager.PipeDownMicName}' (headphones preserved)."
-                    : "Virtual Cable installed and ready! Windows headphone output preserved.");
+                    ? $"All set! '{AudioDeviceManager.PipeDownMicName}' is ready and your headphones were kept as default."
+                    : "Virtual microphone installed! Your normal headphones were kept as default.");
             }
 
-            return (true, "Setup finished. If Windows just loaded the driver, click Refresh or reboot if endpoints don't appear yet.");
+            return (true, "Finished installing! Click Refresh (or restart your PC if Windows asks) so the new microphone shows up.");
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            return (false, "VB-Cable elevation prompt was cancelled.");
+            return (false, "Windows permission prompt was cancelled.");
         }
         catch (Exception ex)
         {
-            return (false, $"VB-Cable setup error: {ex.Message}");
+            return (false, $"Virtual microphone setup couldn't finish: {ex.Message}");
         }
         finally
         {

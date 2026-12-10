@@ -150,8 +150,6 @@ public sealed class VoxLockTseEngine : IDisposable
             LastStepInferenceMs = 0f;
             AvgStepInferenceMs = 0f;
             ConsecutiveOverruns = 0;
-            _silentSteps16k = 0;
-            IsEcoSleeping = false;
             _enrollSession?.Dispose();
             _chunkSession?.Dispose();
             _enrollSession = null;
@@ -316,10 +314,10 @@ public sealed class VoxLockTseEngine : IDisposable
     {
         var empty = new NeuralVoiceEnrollment();
         if (!IsModelLoaded || _enrollSession == null)
-            return (false, "VoxLock v2 enroll_fp16.onnx is not loaded.", empty);
+            return (false, "Voice filtering files are missing — please reinstall PipeDown.", empty);
 
         if (pcm16k.Length < PhraseSamples16k)
-            return (false, "Recording was too short (need at least 3 seconds of active speech).", empty);
+            return (false, "That recording was a little too short. Please talk for at least a few seconds.", empty);
 
         float peak = 0f;
         double sumSq = 0;
@@ -333,7 +331,7 @@ public sealed class VoxLockTseEngine : IDisposable
         float rmsDb = 20f * MathF.Log10(rms + 1e-7f);
         if (rmsDb < -48f || peak < 0.01f)
         {
-            return (false, "Your voice was too quiet. Please speak at your normal VoIP volume.", empty);
+            return (false, "Your voice was too quiet to hear clearly. Check that your mic isn't muted and speak in your normal voice.", empty);
         }
 
         // Normalize peak/RMS gently to comfortable -16 dBFS RMS (capped at 0.85 peak)
@@ -403,7 +401,7 @@ public sealed class VoxLockTseEngine : IDisposable
         }
 
         if (primaryEnrN == null || primaryK == null || primaryV == null)
-            return (false, "Failed to compute VoxLock v2 enrollment tensors.", empty);
+            return (false, "Couldn't save that voice sample — please try recording once more.", empty);
 
         if (accumulatedPhrases > 1)
         {
@@ -431,7 +429,7 @@ public sealed class VoxLockTseEngine : IDisposable
         };
 
         ApplyEnrollment(enrollment);
-        return (true, "VoxLock v2 FP16 target voice profile locked!", enrollment);
+        return (true, "Your voice is saved!", enrollment);
     }
 
     public void ApplyEnrollment(NeuralVoiceEnrollment? enrollment)
@@ -448,6 +446,8 @@ public sealed class VoxLockTseEngine : IDisposable
             enrollment.EnrollNData.Length == 0 || enrollment.KData.Length == 0 || enrollment.VData.Length == 0)
         {
             _hasEnrollment = false;
+            _silentSteps16k = 0;
+            IsEcoSleeping = false;
             _enrollNTensor = null;
             _kTensor = null;
             _vTensor = null;

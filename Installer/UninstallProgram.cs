@@ -23,7 +23,7 @@ namespace PipeDownUninstall
                 return;
 
             DialogResult wipeProfiles = MessageBox.Show(
-                "Do you also want to delete saved voice profiles and settings in %LOCALAPPDATA%\\PipeDown?",
+                "Do you also want to delete your saved voices and settings?",
                 "Uninstall PipeDown",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);

@@ -213,7 +213,7 @@ public static class AppStorage
             }
 
             if (copied == 0)
-                return (false, "No enrolled voice profiles or saved settings found to export yet.");
+                return (false, "You haven't recorded any voices or saved any settings to back up yet.");
 
             var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 1);
             string manifest = JsonSerializer.Serialize(new
@@ -230,11 +230,11 @@ public static class AppStorage
 
             DeleteFileSafe(destinationZipPath);
             ZipFile.CreateFromDirectory(stageDir, destinationZipPath, CompressionLevel.Optimal, includeBaseDirectory: false);
-            return (true, $"Exported voice backup ({copied} profile/config files) to {Path.GetFileName(destinationZipPath)}.");
+            return (true, $"Saved your voices and settings to {Path.GetFileName(destinationZipPath)}.");
         }
         catch (Exception ex)
         {
-            return (false, $"Backup export failed: {ex.Message}");
+            return (false, $"Couldn't save the backup file: {ex.Message}");
         }
         finally
         {
@@ -272,13 +272,13 @@ public static class AppStorage
             }
 
             if (restored.Count == 0)
-                return (false, "Archive does not contain any valid PipeDown voice profile or settings files.");
+                return (false, "That file doesn't look like a valid PipeDown backup.");
 
-            return (true, $"Restored {restored.Count} items ({string.Join(", ", restored)}).");
+            return (true, "Your saved voices and settings have been restored!");
         }
         catch (Exception ex)
         {
-            return (false, $"Backup import failed: {ex.Message}");
+            return (false, $"Couldn't load that backup file: {ex.Message}");
         }
     }
 

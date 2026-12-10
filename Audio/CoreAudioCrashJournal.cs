@@ -133,8 +133,8 @@ public static class CoreAudioCrashJournal
                                  ?? journal?.OriginalPhysicalMicName
                                  ?? "Physical Microphone";
                 recoverySummary = journalIndicatesCrash
-                    ? $"Crash recovery restored Windows default mic to '{micName}'."
-                    : $"Recovered stranded virtual mic state back to '{micName}'.";
+                    ? $"Switched your Windows mic back to '{micName}' after PipeDown closed unexpectedly."
+                    : $"Switched your Windows mic back to '{micName}'.";
                 return true;
             }
             catch

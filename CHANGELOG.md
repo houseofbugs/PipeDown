@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.1.3 — Plain-English UI Overhaul, Quick Mic Mute, Power Saver Status Pill & About Page
+
+- **Human-First Plain-English Interface:**
+  - Rewrote tooltips, button labels, meter readouts, onboarding prompts, settings, and popups across the entire app and installer into clear everyday language without audio-engineering or ML jargon.
+  - Simplified Home status badges and level meters (**`Quiet`**, **`Sleeping · Power Saver`**, **`My Voice`**, **`Keeping Only My Voice`**, **`Other Voice Muted`**, **`Mic Muted`**, **`Paused`**) while keeping detailed `%` and `dB` readouts inside **Settings → Fine-Tune**.
+  - Updated Settings tabs (**`Fine-Tune` · `Sound` · `Devices` · `Shortcuts` · `System` · `About`**), microphone style options (**`Headset` · `Desk / USB` · `Podcast` · `Laptop`**), and hardware options (**`Graphics Card (Recommended — Fastest)`** vs **`Processor Only (CPU)`**).
+- **Quick `Mute Mic` Button & In-Game Shortcuts (Cough / Privacy):**
+  - Added a clickless **`Mute Mic`** button on the Home card, System Tray menu, and **Settings → Shortcuts** (clearly distinct from **Pause Filtering**, which passes your normal mic) to silence your outbound mic across Discord and all games at once.
+  - Added a **`Toggle Whisper Mode`** shortcut in **Settings → Shortcuts** for late-night fullscreen gaming.
+- **Echo-Safe `Listen` Auto-Shutoff & Windows Mic Privacy Guard:**
+  - Automatically turns **`Listen`** (headphone self-monitoring) off when hiding/minimizing PipeDown to the tray or after 2 minutes so users never hear unexpected voice echo in-game.
+  - Detects when Windows Privacy blocks desktop microphone access (`E_ACCESSDENIED`) and surfaces a 1-click **`Open Privacy`** fix banner (`ms-settings:privacy-microphone`).
+- **Live Power Saver Status Pill & Reliability Fix:**
+  - Shows **`Sleeping · Power Saver`** directly on the Home status pill when Zero-Watt Eco Idle GPU Sleep engages after 10 seconds of silence, and preserves the silence sleep counter across automatic GPU↔CPU switches during heavy games.
+- **About Page:**
+  - Added an **About** page accessible via the top-right **`(i)`** button, **Settings → About**, and the System Tray menu with creator link (**[timothyhoogland.com](https://timothyhoogland.com)**), GitHub repository, and open-source credits.
+
 ## v1.1.2 — Zero-Watt Eco Idle GPU Sleep, Late-Night Whisper Boost, Clutch Scream Ear-Saver & Click Shaver
 
 - **Zero-Watt "Eco Idle" GPU Sleep (10s):**

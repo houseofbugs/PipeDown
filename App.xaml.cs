@@ -237,8 +237,8 @@ public partial class App : System.Windows.Application
 
                 var fired = new List<HotkeyAction>();
                 hkMgr.HotkeyPressed += a => fired.Add(a);
-                hkMgr.ApplyBindings("Ctrl+M", "Prior", "Next", "Ctrl+Shift+P");
-                if (!hkMgr.IsRawInputRegistered || hkMgr.ActiveBindingCount != 4)
+                hkMgr.ApplyBindings("Ctrl+M", "Prior", "Next", "Ctrl+Shift+P", "Ctrl+Shift+M", "Ctrl+Shift+W");
+                if (!hkMgr.IsRawInputRegistered || hkMgr.ActiveBindingCount != 6)
                 {
                     Log("[PipeDown Check] FAILED: GlobalHotkeyManager failed to register active bindings!");
                     File.WriteAllText(reportPath, log.ToString());
@@ -247,8 +247,10 @@ public partial class App : System.Windows.Application
 
                 hkMgr.SimulateKeyTransitionForSelfCheck(0x4D, isBreak: false, GlobalHotkeyManager.MOD_CONTROL, 1000);
                 hkMgr.SimulateKeyTransitionForSelfCheck(0x4D, isBreak: true, 0, 1050);
-                hkMgr.ApplyBindings("", "", "", "");
-                if (fired.Count != 1 || fired[0] != HotkeyAction.ToggleIsolation || hkMgr.IsRawInputRegistered)
+                hkMgr.SimulateKeyTransitionForSelfCheck(0x4D, isBreak: false, GlobalHotkeyManager.MOD_CONTROL | GlobalHotkeyManager.MOD_SHIFT, 1200);
+                hkMgr.SimulateKeyTransitionForSelfCheck(0x4D, isBreak: true, 0, 1250);
+                hkMgr.ApplyBindings("", "", "", "", "", "");
+                if (fired.Count != 2 || fired[0] != HotkeyAction.ToggleIsolation || fired[1] != HotkeyAction.ToggleMicMute || hkMgr.IsRawInputRegistered)
                 {
                     Log("[PipeDown Check] FAILED: GlobalHotkeyManager simulation or lazy unregister mismatch!");
                     File.WriteAllText(reportPath, log.ToString());

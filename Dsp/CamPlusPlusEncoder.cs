@@ -350,10 +350,10 @@ public sealed class CamPlusPlusEncoder : IDisposable
     {
         var empty = new SpeakerEmbeddingProfile();
         if (!IsLoaded)
-            return (false, "Speaker verification model (wespeaker_campp.onnx) is not loaded.", empty);
+            return (false, "Voice matching files are missing — please reinstall PipeDown.", empty);
 
         if (pcm16k.Length < SampleRate * 3)
-            return (false, "Recording was too short (need at least 3 seconds of speech).", empty);
+            return (false, "That recording was a little too short. Please talk for at least a few seconds.", empty);
 
         // Segment into 100 ms blocks (1,600 samples) to find active voiced frames above noise floor
         const int blockLen = 1600;
@@ -381,8 +381,8 @@ public sealed class CamPlusPlusEncoder : IDisposable
         {
             return (false,
                 allowDistantRoomLevel
-                    ? "Blocked voice was too quiet to detect on your mic. Have the other speaker talk a bit louder from their desk."
-                    : "Your voice was too quiet. Check your microphone selection and input gain.",
+                    ? "Couldn't hear the other person clearly on your mic. Have them speak a little louder from their desk."
+                    : "Your voice was too quiet. Make sure the right microphone is selected and unmuted.",
                 empty);
         }
 
@@ -447,7 +447,7 @@ public sealed class CamPlusPlusEncoder : IDisposable
         }
 
         if (windowEmbeddings.Count == 0)
-            return (false, "Could not extract a clean speaker voiceprint. Please try recording again.", empty);
+            return (false, "Couldn't get a clear voice sample. Please try recording once more.", empty);
 
         // Compute initial L2-normalized centroid
         float[] centroid = new float[EmbeddingDim];

@@ -174,7 +174,7 @@ public static class GitHubUpdater
                 {
                     Success = false,
                     CurrentVersion = current,
-                    ErrorMessage = $"GitHub API returned {(int)resp.StatusCode} ({resp.ReasonPhrase})."
+                    ErrorMessage = $"Couldn't reach the update server right now ({(int)resp.StatusCode})."
                 };
             }
 
@@ -192,7 +192,7 @@ public static class GitHubUpdater
                 {
                     Success = false,
                     CurrentVersion = current,
-                    ErrorMessage = $"Unrecognized release tag '{tag}'."
+                    ErrorMessage = "Couldn't read the latest version info right now."
                 };
             }
 
@@ -232,13 +232,13 @@ public static class GitHubUpdater
                 Sha256SumsUrl = shaUrl
             };
         }
-        catch (Exception ex)
+        catch
         {
             return new UpdateCheckResult
             {
                 Success = false,
                 CurrentVersion = current,
-                ErrorMessage = $"Update check failed: {ex.Message}"
+                ErrorMessage = "Couldn't check for updates — please check your internet connection."
             };
         }
     }
@@ -254,7 +254,7 @@ public static class GitHubUpdater
         string? assetUrl = installed ? update.SetupExeUrl : update.PortableZipUrl;
 
         if (!IsAllowedGitHubDownloadUrl(assetUrl) || !IsAllowedGitHubDownloadUrl(update.Sha256SumsUrl))
-            return (false, $"Release {update.LatestTag} is missing verified GitHub download assets or SHA256SUMS.txt.");
+            return (false, $"Update {update.LatestTag} isn't ready for automatic download yet. Try again in a few minutes.");
 
         string tempDir = Path.Combine(Path.GetTempPath(), $"PipeDown_Update_{update.LatestTag.TrimStart('v')}_{Guid.NewGuid().ToString("N")[..8]}");
         string assetPath = Path.Combine(tempDir, assetName);
@@ -264,12 +264,12 @@ public static class GitHubUpdater
             Directory.CreateDirectory(tempDir);
             using var http = CreateGitHubClient(TimeSpan.FromMinutes(4));
 
-            status?.Report("Fetching SHA-256 manifest from GitHub...");
+            status?.Report("Preparing download...");
             string shaText = await http.GetStringAsync(update.Sha256SumsUrl!, ct);
             if (!TryExtractExpectedSha256(shaText, assetName, out string expectedHex))
-                return (false, $"SHA256SUMS.txt does not list an expected hash for {assetName}.");
+                return (false, $"Update {update.LatestTag} verification info isn't available yet.");
 
-            status?.Report($"Downloading {update.LatestTag} (0%)...");
+            status?.Report($"Downloading update {update.LatestTag} (0%)...");
             using (var resp = await http.GetAsync(assetUrl!, HttpCompletionOption.ResponseHeadersRead, ct))
             {
                 resp.EnsureSuccessStatusCode();
@@ -294,20 +294,20 @@ public static class GitHubUpdater
                         if (pct != lastPct)
                         {
                             lastPct = pct;
-                            status?.Report($"Downloading {update.LatestTag} ({pct}%)...");
+                            status?.Report($"Downloading update {update.LatestTag} ({pct}%)...");
                         }
                     }
                 }
             }
 
-            status?.Report("Verifying SHA-256 signature...");
+            status?.Report("Checking downloaded file...");
             if (!VerifyFileSha256(assetPath, expectedHex))
             {
                 try { Directory.Delete(tempDir, recursive: true); } catch { }
-                return (false, "SHA-256 integrity verification failed — update aborted for safety.");
+                return (false, "The download appeared corrupted, so the update was cancelled safely. Please try again.");
             }
 
-            status?.Report("Restoring mic & launching updater...");
+            status?.Report("Restarting PipeDown to finish updating...");
             beforeExitRestoreMic();
 
             if (installed)

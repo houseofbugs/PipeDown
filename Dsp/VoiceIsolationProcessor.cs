@@ -271,7 +271,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
             }
 
             return (true,
-                "Your voice profile is active. VoxLock v2 FP16 and CAM++ are now locked onto your voice.",
+                "Got it! PipeDown now knows your voice and will keep it clear in your calls.",
                 role,
                 _targetTseEnrollment.Clone(),
                 _targetEmbedding.Clone());
@@ -292,7 +292,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
                 if (crossSim > 0.78f)
                 {
                     return (false,
-                        $"Warning: That recording closely matched YOUR enrolled voice ({crossSim * 100:F0}% similarity). Make sure only the other speaker talks during Blocked Voice enrollment.",
+                        "Hold on — that sounded like YOUR voice! Stay quiet at your PC while only the other person talks.",
                         role,
                         _targetTseEnrollment.Clone(),
                         _blockedEmbedding.Clone());
@@ -314,7 +314,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
                 _blockedEmbedding = merged;
                 _camEncoder.SetBlockedProfile(_blockedEmbedding);
                 return (true,
-                    $"Added voice/tone #{_blockedEmbedding.VoiceSlotCount} to Blocked Voice ({_blockedEmbedding.VoiceSlotCount}/{CamPlusPlusEncoder.MaxBlockedVoiceSlots} slots armed).",
+                    $"Added voice sample #{_blockedEmbedding.VoiceSlotCount} to Blocked Voice ({_blockedEmbedding.VoiceSlotCount} of {CamPlusPlusEncoder.MaxBlockedVoiceSlots} saved).",
                     role,
                     _targetTseEnrollment.Clone(),
                     _blockedEmbedding.Clone());
@@ -323,7 +323,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
             _blockedEmbedding = blockedProf.Clone();
             _camEncoder.SetBlockedProfile(_blockedEmbedding);
             return (true,
-                $"Blocked voice added to the Negative Blocklist ({blockedProf.WindowCount} room-distance segments captured).",
+                "Blocked voice saved! PipeDown will mute them whenever you aren't talking.",
                 role,
                 _targetTseEnrollment.Clone(),
                 _blockedEmbedding.Clone());

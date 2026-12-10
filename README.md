@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.2-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.2" />
+    <img src="https://img.shields.io/badge/Release-v1.1.3-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.3" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -24,9 +24,9 @@
 
 ---
 
-## Download PipeDown v1.1.2
+## Download PipeDown v1.1.3
 
-**[Download Latest Release (`v1.1.2`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.1.3`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |
@@ -48,7 +48,7 @@ Standard noise suppression tools (Discord Krisp, NVIDIA Broadcast, RTX Voice) ar
 
 ## 60-Second Setup
 
-PipeDown launches a **5-step Onboarding Wizard** automatically on first run (and can be re-opened anytime from **Settings → System → Run Wizard**):
+PipeDown launches a **5-step Onboarding Guide** automatically on first run (and can be re-opened anytime from **Settings → System → Start Guide**):
 
 1. **1-Click Virtual Microphone Setup:** Downloads the free Microsoft WHQL-signed **VB-Audio Virtual Cable** directly from `vb-audio.com`, verifies its digital Authenticode signature via Windows `WinVerifyTrust`, installs it silently under a single UAC prompt, and names the devices cleanly (**`PipeDown Microphone`** & **`PipeDown Internal Audio (Do Not Select)`**).
 2. **Pick Your Real Microphone:** Select your headset or desktop mic with a live decibel meter.
@@ -62,21 +62,22 @@ PipeDown launches a **5-step Onboarding Wizard** automatically on first run (and
 
 - **27M-Parameter `VoxLock v2 FP16` + Gaming Anti-Stutter & Zero-Watt Eco Idle:**
   - Runs on a dedicated **High-Priority DX12 Async Compute DirectML queue** so 100%-load 3D games don't starve voice processing, with WASAPI I/O decoupled onto a Windows MMCSS **`Pro Audio`** thread.
-  - **Zero-Watt Eco Idle (10s):** Pauses GPU dispatches after 10 seconds of room silence so your GPU drops to deep `P8` idle power (`0%` load) when running 24/7 in the tray, waking instantaneously via a `32 ms` pre-roll buffer with zero clipped first syllables.
+  - **Zero-Watt Power Saver (10s):** Pauses GPU dispatches after 10 seconds of room silence (displaying **`Sleeping · Power Saver`** on the Home status pill) so your GPU drops to deep `P8` idle power (`0%` load) when running 24/7 in the tray, waking instantaneously via a `32 ms` pre-roll buffer with zero clipped first syllables.
   - Includes a toggleable **Smart Gaming Buffer** (`~85 ms` shock-absorber vs `~55 ms` Low-Latency), **Automatic GPU→CPU (AVX2) Failover** on extreme shader spikes, and **automatic idle return to GPU** once game load clears.
-- **Gamer Voice Guard (Whisper Boost, Clutch Scream Ear-Saver & Click Shaver):**
-  - **Late-Night Whisper Boost:** 1-click **`Whisper`** pill on the Home footer & System Tray smoothly lifts quiet `-42 dBFS` late-night whispers up to clear Discord volume (`+20.5 dB` speech-gated lift + `2.65 kHz` articulation boost) without pumping room noise.
-  - **Clutch Scream Ear-Saver:** Fast `1.4 ms` shout limiter + dynamic `3 kHz` harshness ducking keeps hype callouts clear without blowing out teammates' ears or clipping `0 dBFS`.
-  - **Keyboard & Mouse Click Shaver:** `3 ms`-lookahead transient de-clicker shaves sharp mechanical switch clacks riding inside your own active speech.
+- **Gamer Voice Guard & Quick In-Game Controls:**
+  - **Quick `Mute Mic` (Cough / Privacy):** Clickless 1-click **`Mute Mic`** button on Home, System Tray, and global in-game shortcut silences your outbound microphone across Discord and every game at once (distinct from **Pause Filtering**).
+  - **Late-Night Whisper Boost:** 1-click **`Whisper`** button on the Home footer, System Tray, and global shortcut smoothly lifts quiet `-42 dBFS` late-night whispers up to clear Discord volume (`+20.5 dB` speech-gated lift + `2.65 kHz` articulation boost) without pumping room noise.
+  - **Loud Shout Tamer:** Fast `1.4 ms` shout limiter + dynamic `3 kHz` harshness ducking keeps hype callouts clear without blowing out teammates' ears or clipping `0 dBFS`.
+  - **Keyboard & Mouse Click Remover:** `3 ms`-lookahead transient de-clicker shaves sharp mechanical switch clacks riding inside your own active speech.
 - **Multi-Voice / Multi-Tone Blocklist & Smart Auto-Calibration:**
   - **My Voice (Keep):** Ensembles a dynamic vocal-range mosaic (quiet, normal, and loud callouts) into `VoxLock v2` + `WeSpeaker CAM++` (`512-dim`) with live mic-mute & level coaching during the 6–15s read-aloud recording.
   - **Blocked Voice (Mute — up to 4 slots):** Use **`+ Add`** to arm multiple vocal tones (casual speech + loud yelling) or up to 4 nearby speakers, clamping single-talk interference via a `16 ms`-lookahead half-cosine envelope (`5 ms` attack, `80 ms` release) to pure IEEE `0.0f` silence.
   - **Auto-Tune Calibration & `.pipedown` Backup:** Automatically calculates optimal sensitivity and rejection thresholds from your enrolled profiles (with a 1-click **Auto-Tune** button in **Settings → Calibration**) and exports/imports portable `.pipedown` profile backups in **Settings → System**.
   - **Double-Talk Preservation + `>7.5 kHz` Air Ducking:** Opens seamlessly when both people speak simultaneously while attenuating raw high-frequency room sibilants.
 - **SHA-256-Verified GitHub Auto-Updater & System Tray Power Controls:** Checks `api.github.com/repos/houseofbugs/PipeDown/releases/latest` (toggleable in **Settings → System**) and validates `SHA256SUMS.txt` before applying 1-click silent updates, plus full preset/mic/clamp switching right from the dark system tray menu.
-- **Apple-Inspired Dark Interface & 5-Tab Settings:**
-  - Compact Home window (`520×690`) with a **17-bar Live Voice Visualizer**, 3-way segmented presets, **Voice Profiles** card, and a 10-second A/B **Voice Check** playback sheet.
-  - In-window **Settings** (`Calibration`, `Sound`, `Routing`, `Hotkeys`, `System`) with live similarity meters, Mic Capsule EQ, DSP sliders, global Raw Input pass-through hotkeys, and DirectML/CPU toggle.
+- **Plain-English Apple-Inspired Dark Interface & 6-Tab Settings:**
+  - Compact Home window (`520×690`) written in everyday non-technical language with a **17-bar Live Voice Visualizer**, plain-English status pills, 3-way segmented presets, **Voices** card, echo-safe **`Listen`** auto-shutoff, and a 10-second **Compare Your Voice** sheet.
+  - In-window **Settings** (`Fine-Tune`, `Sound`, `Devices`, `Shortcuts`, `System`, `About`) with live voice-matching bars, microphone style presets (`Headset`, `Desk / USB`, `Podcast`, `Laptop`), global Raw Input pass-through shortcuts, and 1-click Windows Microphone Privacy fix detection.
 - **CoreAudio Crash-Recovery Journal & Hot-Plug Resilience:**
   - Atomically journals your real microphone in `%LOCALAPPDATA%\PipeDown\last_mic_state.json` before switching defaults to `PipeDown Microphone`, restoring automatically on clean exit, unhandled faults, or next launch.
   - `IMMNotificationClient` hot-plug supervisor holds pure silence if a USB or wireless headset disconnects/sleeps and reconnects automatically.
@@ -160,4 +161,4 @@ Outputs in `dist/`:
 
 ## License & Credits
 
-Released under the [MIT License](LICENSE). Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock), [WeSpeaker](https://github.com/wenet-e2e/wespeaker), [Xiph RNNoise](https://github.com/xiph/rnnoise), [ONNX Runtime DirectML](https://github.com/microsoft/onnxruntime), and [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). See [CREDITS.md](CREDITS.md) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+Created by **[Timothy Hoogland](https://timothyhoogland.com)** and released under the [MIT License](LICENSE). Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock), [WeSpeaker](https://github.com/wenet-e2e/wespeaker), [Xiph RNNoise](https://github.com/xiph/rnnoise), [ONNX Runtime DirectML](https://github.com/microsoft/onnxruntime), and [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). See [CREDITS.md](CREDITS.md) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).

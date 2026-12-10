@@ -76,6 +76,8 @@ public sealed class FilterSettings
 
     // --- Global Pass-Through Hotkeys & Bottom Gaming HUD ---
     public string HotkeyToggleIsolation { get; set; } = "";
+    public string HotkeyToggleMicMute { get; set; } = "";
+    public string HotkeyToggleWhisperBoost { get; set; } = "";
     public string HotkeyPresetFullMuzzle { get; set; } = "";
     public string HotkeyPresetSelectiveHearing { get; set; } = "";
     public string HotkeyPresetPoliteNod { get; set; } = "";
