@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/main/Assets/PipeDown_Logo.png?v=1.1.5" width="160" alt="PipeDown Logo" />
+  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.1.5/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
 </p>
 
 <h1 align="center">PipeDown</h1>
