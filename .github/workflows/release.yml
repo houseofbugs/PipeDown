@@ -41,6 +41,22 @@ jobs:
           "version=$csprojVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Validated release tag $tag against PipeDown.csproj v$csprojVer"
 
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          $iscc = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not found; installing Inno Setup via Chocolatey..."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup!" }
+          } else {
+            Write-Host "Found Inno Setup Compiler: $iscc"
+          }
+
       - name: Build public installer, portable ZIP, and SHA256SUMS.txt
         shell: pwsh
         run: |
@@ -57,6 +73,10 @@ jobs:
           if (-not (Test-Path $setup) -or -not (Test-Path $zip) -or -not (Test-Path $sums)) {
             throw "Expected dist deliverables missing!"
           }
+          $setupItem = Get-Item $setup
+          if ($setupItem.Length -lt 20MB) {
+            throw "PipeDown_Setup.exe is unexpectedly small ($($setupItem.Length) bytes)!"
+          }
           $arc = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
           try {
             $bad = $arc.Entries | Where-Object { $_.FullName -match 'Drivers|VBCABLE|DirectML\.Debug\.dll' }
@@ -64,8 +84,20 @@ jobs:
           } finally {
             $arc.Dispose()
           }
-          $p = Start-Process -FilePath $setup -ArgumentList "--verify" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "PipeDown_Setup.exe --verify failed with exit code $($p.ExitCode)!" }
+          # End-to-end silent install & uninstall smoke test of the Inno Setup package
+          $smokeDir = Join-Path $env:RUNNER_TEMP "PipeDown_Inno_SmokeTest"
+          if (Test-Path $smokeDir) { Remove-Item $smokeDir -Recurse -Force }
+          $p = Start-Process -FilePath (Resolve-Path $setup).Path -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$smokeDir`" /NOICONS /TASKS=`"`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "PipeDown_Setup.exe silent smoke install failed with exit code $($p.ExitCode)!" }
+          if (-not (Test-Path (Join-Path $smokeDir "PipeDown.exe"))) {
+            throw "PipeDown.exe missing after silent smoke install!"
+          }
+          if (-not (Test-Path (Join-Path $smokeDir "unins000.exe"))) {
+            throw "unins000.exe missing after silent smoke install!"
+          }
+          $u = Start-Process -FilePath (Join-Path $smokeDir "unins000.exe") -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "unins000.exe silent uninstall failed with exit code $($u.ExitCode)!" }
+          Write-Host "Inno Setup silent install & uninstall smoke test PASSED."
           Write-Host "SHA256SUMS.txt:"
           Get-Content $sums
 

@@ -7,29 +7,41 @@ $root = Split-Path -Parent $PSScriptRoot
 [xml]$csprojXml = Get-Content (Join-Path $root 'PipeDown.csproj')
 $appVersion = ($csprojXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1).Trim()
 if (-not $appVersion) { throw "Could not determine <Version> from PipeDown.csproj" }
-$instProgText = Get-Content (Join-Path $PSScriptRoot 'InstallerProgram.cs') -Raw
-if ($instProgText -notmatch "AppVersion\s*=\s*""$([regex]::Escape($appVersion))""") {
-    throw "Version mismatch: PipeDown.csproj is $appVersion, update InstallerProgram.cs AppVersion to match!"
-}
+
 Write-Host "Building PipeDown v$appVersion deliverables..."
 $instDir = $PSScriptRoot
+$issScript = Join-Path $instDir 'PipeDown.iss'
+if (-not (Test-Path $issScript)) { throw "Inno Setup script not found: $issScript" }
+
+# Locate Inno Setup 6 Compiler (ISCC.exe)
+$isccCandidates = @(
+    (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
+    'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+    'C:\Program Files\Inno Setup 6\ISCC.exe',
+    (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+) | Where-Object { $_ -and (Test-Path $_) }
+
+$iscc = $isccCandidates | Select-Object -First 1
+if (-not $iscc) {
+    throw "Inno Setup 6 (ISCC.exe) was not found. Install Inno Setup 6 or add ISCC.exe to PATH."
+}
+Write-Host "Using Inno Setup Compiler: $iscc"
+
 $distDir = Join-Path $root 'dist'
 $portableDir = Join-Path $distDir 'PipeDown-Portable-win-x64'
 $portableZip = Join-Path $distDir 'PipeDown-Portable-win-x64.zip'
 $setupOut = Join-Path $distDir 'PipeDown_Setup.exe'
-$ico = Join-Path $root 'PipeDown.ico'
 
-# Stage in %TEMP% to avoid cloud-sync / antivirus file-watcher locks during compression
+# Stage in %TEMP% to avoid cloud-sync / antivirus file-watcher locks during packaging
 $tempBuildRoot = Join-Path $env:TEMP ("PipeDown_Build_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 $tempPortable = Join-Path $tempBuildRoot 'portable'
-$tempStage = Join-Path $tempBuildRoot 'setup_stage'
-$tempPortableZip = Join-Path $tempBuildRoot 'PipeDown-Portable-win-x64.zip'
-$tempPayloadZip = Join-Path $tempBuildRoot 'payload.zip'
-$tempSetupExe = Join-Path $tempBuildRoot 'PipeDown_Setup.exe'
+$tempOut = Join-Path $tempBuildRoot 'out'
+$tempPortableZip = Join-Path $tempOut 'PipeDown-Portable-win-x64.zip'
+$tempSetupExe = Join-Path $tempOut 'PipeDown_Setup.exe'
 
 try {
     New-Item -ItemType Directory -Force -Path $tempPortable | Out-Null
-    New-Item -ItemType Directory -Force -Path $tempStage | Out-Null
+    New-Item -ItemType Directory -Force -Path $tempOut | Out-Null
 
     Write-Host "1. Publishing Self-Contained PipeDown (Release win-x64)..."
     dotnet publish "$root\PipeDown.csproj" -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $tempPortable
@@ -82,28 +94,17 @@ try {
     Write-Host "2. Creating Portable Release ZIP..."
     [System.IO.Compression.ZipFile]::CreateFromDirectory($tempPortable, $tempPortableZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
-    Write-Host "3. Staging offline self-contained payload for PipeDown_Setup.exe..."
-    Copy-Item "$tempPortable\*" -Destination $tempStage -Recurse -Force
+    Write-Host "3. Compiling Inno Setup installer (PipeDown_Setup.exe)..."
+    & $iscc /Qp `
+        "/DAppVersion=$appVersion" `
+        "/DSourceDir=$tempPortable" `
+        "/DOutputDir=$tempOut" `
+        "/DOutputBaseFilename=PipeDown_Setup" `
+        "$issScript"
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup (ISCC.exe) failed with exit code $LASTEXITCODE" }
+    if (-not (Test-Path $tempSetupExe)) { throw "Expected installer output not found at $tempSetupExe" }
 
-    $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    Write-Host "4. Compiling Uninstall.exe..."
-    & $csc /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$ico" "/out:$tempStage\Uninstall.exe" "$instDir\UninstallProgram.cs"
-    if ($LASTEXITCODE -ne 0) { throw "Uninstall.exe compile failed" }
-
-    [System.IO.Compression.ZipFile]::CreateFromDirectory($tempStage, $tempPayloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-
-    Write-Host "5. Compiling single-file offline PipeDown_Setup.exe..."
-    & $csc /nologo /target:winexe /platform:x64 /optimize+ `
-        "/win32icon:$ico" `
-        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-        /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
-        "/resource:$tempPayloadZip,PipeDownSetup.payload.zip" `
-        "/resource:$ico,PipeDownSetup.PipeDown.ico" `
-        "/out:$tempSetupExe" `
-        "$instDir\InstallerProgram.cs"
-    if ($LASTEXITCODE -ne 0) { throw "PipeDown_Setup.exe compile failed" }
-
-    Write-Host "6. Copying verified deliverables to $distDir..."
+    Write-Host "4. Copying verified deliverables to $distDir..."
     Remove-Item $distDir -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
 
@@ -116,7 +117,7 @@ try {
     $shaContent = "$shaSetup  PipeDown_Setup.exe`n$shaZip  PipeDown-Portable-win-x64.zip`n"
     [System.IO.File]::WriteAllText((Join-Path $distDir 'SHA256SUMS.txt'), $shaContent, (New-Object System.Text.UTF8Encoding($false)))
 
-    Write-Host "Done! Deliverables created in: $distDir"
+    Write-Host ("Done! Deliverables created in: {0} (PipeDown_Setup.exe = {1:N2} MB)" -f $distDir, ((Get-Item $setupOut).Length / 1MB))
 }
 finally {
     Remove-Item $tempBuildRoot -Recurse -Force -ErrorAction SilentlyContinue

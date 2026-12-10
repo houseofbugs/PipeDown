@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.1.6 — Official Inno Setup Installer, Fixed Multi-Res Icon & Seamless Auto-Updater
+
+- **Official Inno Setup 6 Windows Installer (`Installer/PipeDown.iss`):**
+  - Replaced the legacy custom `.NET 4` single-file stub and `Uninstall.exe` with a standard **Inno Setup 6** per-user installer (`PipeDown_Setup.exe`) to eliminate Windows Defender custom-dropper false positives, fix disabled checkbox contrast, and render crisp branded welcome/header artwork (`wizard_banner.bmp`, `wizard_small.bmp`).
+  - Preserves zero-admin per-user installation (`%LOCALAPPDATA%\Programs\PipeDown`), automatic upgrade migration from v1.1.0–v1.1.5 (removes legacy `Uninstall.exe` and duplicate uninstall entry), optional Desktop shortcut and Windows startup tasks, and built-in standard uninstaller with optional saved-profile cleanup.
+- **Seamless Backwards-Compatible Auto-Updater (`Services/GitHubUpdater.cs`):**
+  - Translates legacy `--silent-update --target ... --pid ...` calls from existing v1.1.0–v1.1.5 installations into native Inno Setup `/VERYSILENT` updates so existing users update automatically with zero prompts, and updates v1.1.6+ to pass native Inno Setup silent flags directly.
+- **Fixed Multi-Resolution Windows Icon (`PipeDown.ico`, `Assets/PipeDown.ico`):**
+  - Rebuilt `PipeDown.ico` with uncompressed 32-bit ARGB DIB frames for `16×16`, `32×32`, `48×48`, and `64×64` plus a `256×256` PNG frame, fixing GDI+ / legacy icon corruption.
+
 ## v1.1.5 — New Cyber Mute-Drop Gaming Brand Icon
 
 - **Cyber Mute-Drop Waveform Brand Identity ([Assets/PipeDown_Logo.png](Assets/PipeDown_Logo.png), [PipeDown.ico](PipeDown.ico), [Assets/PipeDown.ico](Assets/PipeDown.ico)):**

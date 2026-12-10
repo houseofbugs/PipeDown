@@ -129,23 +129,32 @@ public static class GitHubUpdater
     public static bool IsInstalledBuild(out string installDir)
     {
         installDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        try
+        string[] uninstallKeys =
+        [
+            @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PipeDown_is1",
+            @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PipeDown"
+        ];
+        foreach (string subKey in uninstallKeys)
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\PipeDown");
-            if (key?.GetValue("InstallLocation") is string regLoc && !string.IsNullOrWhiteSpace(regLoc))
+            try
             {
-                string normReg = Path.GetFullPath(regLoc).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                string normBase = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                if (string.Equals(normReg, normBase, StringComparison.OrdinalIgnoreCase))
+                using var key = Registry.CurrentUser.OpenSubKey(subKey);
+                if (key?.GetValue("InstallLocation") is string regLoc && !string.IsNullOrWhiteSpace(regLoc))
                 {
-                    installDir = normBase;
-                    return true;
+                    string normReg = Path.GetFullPath(regLoc).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string normBase = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(normReg, normBase, StringComparison.OrdinalIgnoreCase))
+                    {
+                        installDir = normBase;
+                        return true;
+                    }
                 }
             }
+            catch { }
         }
-        catch { }
 
-        return File.Exists(Path.Combine(AppContext.BaseDirectory, "Uninstall.exe"));
+        return File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe")) ||
+               File.Exists(Path.Combine(AppContext.BaseDirectory, "Uninstall.exe"));
     }
 
     public static void OpenReleasesPage()
@@ -312,7 +321,9 @@ public static class GitHubUpdater
 
             if (installed)
             {
-                string args = $"--silent-update --target \"{installDir}\" --pid {Environment.ProcessId}";
+                string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "PipeDown.lnk");
+                string taskArg = File.Exists(desktopLnk) ? "" : " /MERGETASKS=\"!desktopicon\"";
+                string args = $"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\"{installDir}\" /PIPEDOWN_PID={Environment.ProcessId} /PIPEDOWN_LAUNCH=1{taskArg}";
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = assetPath,
