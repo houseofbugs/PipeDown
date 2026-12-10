@@ -1,0 +1,115 @@
+name: Release Windows Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to publish (e.g. v1.1.1)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Validate release tag matches PipeDown.csproj
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag_name }}" } else { "${{ github.ref_name }}" }
+          if (-not $tag.StartsWith("v")) { throw "Release tag '$tag' must start with 'v' (e.g. v1.1.1)." }
+          [xml]$csproj = Get-Content ".\PipeDown.csproj"
+          $csprojVer = ($csproj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1).Trim()
+          if ($tag.TrimStart('v') -ne $csprojVer) {
+            throw "Tag '$tag' does not match PipeDown.csproj <Version>$csprojVer</Version>!"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$csprojVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Validated release tag $tag against PipeDown.csproj v$csprojVer"
+
+      - name: Build public installer, portable ZIP, and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\Installer\build_installer.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build_installer.ps1 failed with exit code $LASTEXITCODE" }
+
+      - name: Verify public packages and zero third-party driver binaries
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $setup = ".\dist\PipeDown_Setup.exe"
+          $zip = ".\dist\PipeDown-Portable-win-x64.zip"
+          $sums = ".\dist\SHA256SUMS.txt"
+          if (-not (Test-Path $setup) -or -not (Test-Path $zip) -or -not (Test-Path $sums)) {
+            throw "Expected dist deliverables missing!"
+          }
+          $arc = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          try {
+            $bad = $arc.Entries | Where-Object { $_.FullName -match 'Drivers|VBCABLE|DirectML\.Debug\.dll' }
+            if ($bad) { throw "Unexpected driver or debug entries found in public ZIP!" }
+          } finally {
+            $arc.Dispose()
+          }
+          $p = Start-Process -FilePath $setup -ArgumentList "--verify" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "PipeDown_Setup.exe --verify failed with exit code $($p.ExitCode)!" }
+          Write-Host "SHA256SUMS.txt:"
+          Get-Content $sums
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $changelog = Get-Content ".\CHANGELOG.md" -Raw
+          $section = ""
+          if ($changelog -match "(?ms)^## $([regex]::Escape($tag))\b[^\r\n]*\r?\n(.*?)(?=^## v|\z)") {
+            $section = $Matches[1].Trim()
+          }
+          $notesPath = Join-Path $env:RUNNER_TEMP "release_notes.md"
+          $notes = @"
+          ## PipeDown $tag
+
+          $section
+
+          ### Downloads
+
+          | File | Description |
+          | :--- | :--- |
+          | **`PipeDown_Setup.exe`** *(Recommended)* | Self-contained Windows x64 installer / silent updater (no `.NET 9` required) |
+          | **`PipeDown-Portable-win-x64.zip`** | Portable Windows x64 archive — extract and run `PipeDown.exe` |
+          | **`SHA256SUMS.txt`** | SHA-256 verification checksums for both artifacts |
+
+          ### Windows SmartScreen Note
+          Because PipeDown builds are currently unsigned open-source binaries, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **More info** -> **Run anyway**, and verify your download hash against `SHA256SUMS.txt`:
+          ````powershell
+          Get-FileHash .\PipeDown_Setup.exe -Algorithm SHA256
+          ````
+          "@
+          $cleanNotes = ($notes -split "\r?\n" | ForEach-Object { $_ -replace '^          ', '' }) -join "`n"
+          [System.IO.File]::WriteAllText($notesPath, $cleanNotes, (New-Object System.Text.UTF8Encoding($false)))
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag .\dist\PipeDown_Setup.exe .\dist\PipeDown-Portable-win-x64.zip .\dist\SHA256SUMS.txt --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed!" }
+            gh release edit $tag --title "PipeDown $tag" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed!" }
+          } else {
+            gh release create $tag .\dist\PipeDown_Setup.exe .\dist\PipeDown-Portable-win-x64.zip .\dist\SHA256SUMS.txt --title "PipeDown $tag" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed!" }
+          }

@@ -35,7 +35,7 @@ try {
     dotnet publish "$root\PipeDown.csproj" -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $tempPortable
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with code $LASTEXITCODE" }
 
-    Remove-Item "$tempPortable\*.pdb", "$tempPortable\*.lib", "$tempPortable\selfcheck_report.txt" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$tempPortable\*.pdb", "$tempPortable\*.lib", "$tempPortable\DirectML.Debug.dll", "$tempPortable\selfcheck_report.txt" -Force -ErrorAction SilentlyContinue
 
     if ($BundleDriver) {
         Write-Host "1b. Bundling Authenticode-verified VB-Audio Virtual Cable pack (offline)..."

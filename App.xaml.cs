@@ -330,7 +330,7 @@ public partial class App : System.Windows.Application
                 return 3;
             }
 
-            // Enroll Blocked Voice (Mute) at distant room level
+            // Enroll Blocked Voice (Mute) at distant room level + test Multi-Voice (+ Add Slot #2) & Auto-Calibration
             proc.StartVoiceEnrollmentRecording(EnrollmentRole.BlockedMute, 5.0f);
             for (int pos = 0; pos + 256 <= blockedDesk48k.Length; pos += 256)
                 proc.Process(blockedDesk48k.AsSpan(pos, 256), outHop, 0.2f, 10f);
@@ -340,6 +340,52 @@ public partial class App : System.Windows.Application
             {
                 File.WriteAllText(reportPath, log.ToString());
                 return 3;
+            }
+
+            float[] secondBlocked48k = SynthesizeVoice48k(5.0, baseF0: 138.0, formant1: 520.0, formant2: 1490.0, amp: 0.08f);
+            proc.StartVoiceEnrollmentRecording(EnrollmentRole.BlockedMute, 5.0f, appendBlockedSlot: true);
+            for (int pos = 0; pos + 256 <= secondBlocked48k.Length; pos += 256)
+                proc.Process(secondBlocked48k.AsSpan(pos, 256), outHop, 0.2f, 10f);
+            var blockedSlot2 = proc.FinishVoiceEnrollment();
+            Log($"[PipeDown Check] Multi-Slot Blocked Append OK={blockedSlot2.Success} (Slots={blockedSlot2.Embedding.VoiceSlotCount}): {blockedSlot2.Message}");
+            if (!blockedSlot2.Success || blockedSlot2.Embedding.VoiceSlotCount != 2)
+            {
+                File.WriteAllText(reportPath, log.ToString());
+                return 3;
+            }
+
+            var autoCal = proc.ComputeRecommendedThresholds();
+            Log($"[PipeDown Check] Auto-Tune Calibration OK={autoCal.Calibrated} | Target={autoCal.TargetSens:F2} | Blocked={autoCal.BlockedThresh:F2} | MaxCross={autoCal.MaxCrossSim:F3}");
+            if (!autoCal.Calibrated || autoCal.TargetSens < 0.20f || autoCal.BlockedThresh < 0.25f)
+            {
+                File.WriteAllText(reportPath, log.ToString());
+                return 3;
+            }
+
+            // Verify v2 multi-slot AppStorage serialization & .pipedown backup Export/Import roundtrip in isolated %TEMP%
+            string tempBackupRoot = Path.Combine(Path.GetTempPath(), "pd_backup_check_" + Guid.NewGuid().ToString("N")[..8]);
+            string tempSrcAppData = Path.Combine(tempBackupRoot, "src");
+            string tempDstAppData = Path.Combine(tempBackupRoot, "dst");
+            string tempArchive = Path.Combine(tempBackupRoot, "test.pipedown");
+            try
+            {
+                Directory.CreateDirectory(tempSrcAppData);
+                AppStorage.SaveEmbeddingFile(Path.Combine(tempSrcAppData, "blocked_embedding.bin"), blockedSlot2.Embedding);
+                File.WriteAllText(Path.Combine(tempSrcAppData, "settings.json"), "{\"FilterEnabled\":true}");
+                var expRes = AppStorage.ExportProfileBackup(tempArchive, tempSrcAppData);
+                var impRes = AppStorage.ImportProfileBackup(tempArchive, tempDstAppData);
+                var reloadedBlocked = AppStorage.LoadEmbeddingFile(Path.Combine(tempDstAppData, "blocked_embedding.bin"));
+                if (!expRes.Success || !impRes.Success || reloadedBlocked.VoiceSlotCount != 2)
+                {
+                    Log($"[PipeDown Check] FAILED: .pipedown backup/multi-slot storage check failed (exp={expRes.Success}, imp={impRes.Success}, slots={reloadedBlocked.VoiceSlotCount})!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 8;
+                }
+                Log("[PipeDown Check] Multi-slot embedding v2 persistence & .pipedown backup roundtrip verified OK.");
+            }
+            finally
+            {
+                try { Directory.Delete(tempBackupRoot, recursive: true); } catch { }
             }
 
             // Verify CAM++ cosine separation between Target and Blocked profiles

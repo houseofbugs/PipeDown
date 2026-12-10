@@ -114,6 +114,7 @@ public sealed class VoxLockTseEngine : IDisposable
     public string ModelDiagnostics { get; private set; } = "";
     public float LastStepInferenceMs { get; private set; }
     public float AvgStepInferenceMs { get; private set; }
+    public float WarmupAvgStepMs { get; private set; }
     public int ConsecutiveOverruns { get; private set; }
     public bool IsRunningOnDirectMl => _activeProvider.StartsWith("DirectML", StringComparison.OrdinalIgnoreCase);
 
@@ -341,8 +342,16 @@ public sealed class VoxLockTseEngine : IDisposable
         if (voicedCompact.Length < PhraseSamples16k)
             voicedCompact = norm16k;
 
-        // Extract best 3-second speech phrase (and ensemble enroll_n spectral template across up to 3 windows!)
+        // Build a 3s Dynamic Vocal Range Mosaic (loud callout + median conversational + softer speech) when >= 6s is available,
+        // and ensemble enroll_n spectral template across up to 3 distinct voiced windows!
         List<float[]> phrases = ExtractActive3SecPhrases(voicedCompact, maxPhrases: Math.Clamp(voicedCompact.Length / PhraseSamples16k, 1, 3));
+        float[]? mosaic = BuildDynamicVocalRangeMosaic16k(voicedCompact);
+        if (mosaic != null)
+        {
+            phrases.Insert(0, mosaic);
+            if (phrases.Count > 3)
+                phrases.RemoveAt(phrases.Count - 1);
+        }
 
         float[]? primaryEnrN = null;
         int[] enrShape = [];
@@ -350,6 +359,7 @@ public sealed class VoxLockTseEngine : IDisposable
         int[] kShape = [];
         float[]? primaryV = null;
         int[] vShape = [];
+        int accumulatedPhrases = 0;
 
         lock (_streamLock)
         {
@@ -371,12 +381,30 @@ public sealed class VoxLockTseEngine : IDisposable
                     kShape = tK.Dimensions.ToArray();
                     primaryV = tV.ToArray();
                     vShape = tV.Dimensions.ToArray();
+                    accumulatedPhrases = 1;
+                }
+                else if (primaryEnrN != null)
+                {
+                    float[] curEnr = tEnr.ToArray();
+                    if (curEnr.Length == primaryEnrN.Length)
+                    {
+                        for (int i = 0; i < primaryEnrN.Length; i++)
+                            primaryEnrN[i] += curEnr[i];
+                        accumulatedPhrases++;
+                    }
                 }
             }
         }
 
         if (primaryEnrN == null || primaryK == null || primaryV == null)
             return (false, "Failed to compute VoxLock v2 enrollment tensors.", empty);
+
+        if (accumulatedPhrases > 1)
+        {
+            float invCount = 1.0f / accumulatedPhrases;
+            for (int i = 0; i < primaryEnrN.Length; i++)
+                primaryEnrN[i] *= invCount;
+        }
 
         int warmupLen = Math.Min(2 * ModelSampleRate, phrases[0].Length);
         float[] warmupClip = new float[warmupLen];
@@ -493,10 +521,69 @@ public sealed class VoxLockTseEngine : IDisposable
                 RunStep16kLocked(warmupVoice16k.AsSpan(i * Step16k, Step16k), discard);
         }
 
-        // 10 steps (160 ms) trailing silence so 6-layer BSRNN LSTM settles into ready state
+        // 10 steps (160 ms) trailing silence so 6-layer BSRNN LSTM settles into ready state & measures steady-state GPU latency
         step.Clear();
+        float tailSumMs = 0f;
         for (int i = 0; i < 10; i++)
+        {
             RunStep16kLocked(step, discard);
+            tailSumMs += LastStepInferenceMs;
+        }
+        WarmupAvgStepMs = tailSumMs * 0.1f;
+    }
+
+    private static float[]? BuildDynamicVocalRangeMosaic16k(float[] voicedCompact)
+    {
+        const int segLen = ModelSampleRate; // 1.0 s = 16,000 samples
+        const int fadeLen = 160;            // 10 ms crossfade
+        if (voicedCompact.Length < segLen * 4)
+            return null;
+
+        int numSegs = voicedCompact.Length / segLen;
+        var ranked = new List<(int Index, float Rms)>(numSegs);
+        for (int s = 0; s < numSegs; s++)
+        {
+            int off = s * segLen;
+            double sq = 0;
+            for (int i = 0; i < segLen; i++)
+            {
+                float v = voicedCompact[off + i];
+                sq += v * v;
+            }
+            ranked.Add((s, MathF.Sqrt((float)(sq / segLen))));
+        }
+
+        ranked.Sort((a, b) => a.Rms.CompareTo(b.Rms));
+        int idxLoud = ranked[^1].Index;
+        int idxMid = ranked[ranked.Count / 2].Index;
+        int idxSoft = ranked[Math.Max(0, ranked.Count / 4)].Index;
+
+        if (idxLoud == idxMid || idxMid == idxSoft || idxLoud == idxSoft)
+            return null;
+
+        int[] chosen = [idxLoud, idxMid, idxSoft];
+        float[] mosaic = new float[PhraseSamples16k]; // 48,000 samples (3.0 s)
+        for (int c = 0; c < 3; c++)
+        {
+            Array.Copy(voicedCompact, chosen[c] * segLen, mosaic, c * segLen, segLen);
+        }
+
+        // Smooth 10 ms cosine crossfade across the two 1.0s seams so STFT frames see zero discontinuity
+        for (int seam = 1; seam <= 2; seam++)
+        {
+            int seamPos = seam * segLen;
+            int prevSegEnd = (chosen[seam - 1] + 1) * segLen;
+            int nextSegStart = chosen[seam] * segLen;
+            for (int k = 0; k < fadeLen; k++)
+            {
+                float alpha = 0.5f * (1.0f - MathF.Cos(MathF.PI * (k + 1) / (fadeLen + 1)));
+                int prevTailIdx = Math.Clamp(prevSegEnd - fadeLen + k, 0, voicedCompact.Length - 1);
+                int nextHeadIdx = Math.Clamp(nextSegStart + k, 0, voicedCompact.Length - 1);
+                mosaic[seamPos - fadeLen / 2 + k] = voicedCompact[prevTailIdx] * (1.0f - alpha) + voicedCompact[nextHeadIdx] * alpha;
+            }
+        }
+
+        return mosaic;
     }
 
     /// <summary>

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace PipeDown.Dsp;
 
 public enum EnrollmentRole
@@ -73,13 +75,16 @@ public sealed class VoiceIsolationProcessor : IDisposable
     private volatile SpeakerEmbeddingProfile _targetEmbedding = new();
     private volatile SpeakerEmbeddingProfile _blockedEmbedding = new();
 
-    // Dual-Role Voice Enrollment Recorder (14 seconds)
+    // Dual-Role Voice Enrollment Recorder (15 seconds)
     private readonly object _enrollLock = new();
     private volatile bool _isRecordingEnrollment;
     private volatile EnrollmentRole _activeEnrollmentRole;
+    private volatile bool _appendBlockedSlot;
     private float[]? _enrollCaptureBuf;
     private int _enrollWritePos;
     private int _enrollTargetSamples;
+    private volatile float _enrollRecentDb = -70f;
+    private volatile int _enrollVoicedSamples;
 
     // 10-second A/B Test Recorder
     private volatile bool _isRecordingAbTest;
@@ -90,6 +95,8 @@ public sealed class VoiceIsolationProcessor : IDisposable
 
     private RealtimeTelemetry _telemetry;
     private int _failoverInProgress;
+    private long _autoFallbackActivatedStamp;
+    private int _quietIdleHops;
 
     public RealtimeTelemetry Telemetry => _telemetry;
     public VoxLockTseEngine TseEngine => _tseEngine;
@@ -100,6 +107,8 @@ public sealed class VoiceIsolationProcessor : IDisposable
     public EnrollmentRole ActiveEnrollmentRole => _activeEnrollmentRole;
     public float EnrollmentElapsedSeconds => _enrollWritePos / (float)SampleRate;
     public float EnrollmentDurationSeconds => _enrollTargetSamples / (float)SampleRate;
+    public float EnrollmentLiveInputDb => _enrollRecentDb;
+    public float EnrollmentVoicedSeconds => _enrollVoicedSamples / (float)SampleRate;
     public bool IsAutoGpuFallbackActive { get; private set; }
     public event Action<string>? AutoFailoverTriggered;
 
@@ -126,8 +135,35 @@ public sealed class VoiceIsolationProcessor : IDisposable
     public void SwitchInferenceDevice(InferenceDeviceMode mode, bool isAutoFallback = false)
     {
         IsAutoGpuFallbackActive = isAutoFallback;
+        if (isAutoFallback)
+        {
+            Interlocked.Exchange(ref _autoFallbackActivatedStamp, Stopwatch.GetTimestamp());
+            _quietIdleHops = 0;
+        }
         _tseEngine.ReloadSessions(mode, _targetTseEnrollment);
         _camEncoder.ReloadSession(mode);
+    }
+
+    public (bool Calibrated, float TargetSens, float BlockedThresh, float MaxCrossSim) ComputeRecommendedThresholds()
+    {
+        if (!_targetEmbedding.IsEnrolled || _targetEmbedding.Embedding.Length != CamPlusPlusEncoder.EmbeddingDim)
+            return (false, 0.32f, 0.36f, 0f);
+
+        float maxCross = 0.25f;
+        if (_blockedEmbedding.IsEnrolled)
+        {
+            float best = 0f;
+            foreach (var bVec in _blockedEmbedding.GetAllValidEmbeddings())
+            {
+                float sim = Math.Max(0f, CamPlusPlusEncoder.CosineSimilarityUnit(_targetEmbedding.Embedding, bVec));
+                if (sim > best) best = sim;
+            }
+            maxCross = best;
+        }
+
+        float recTarget = (float)Math.Round(Math.Clamp(Math.Max(0.26f, maxCross * 0.78f + 0.06f), 0.24f, 0.46f), 2);
+        float recBlocked = (float)Math.Round(Math.Clamp(Math.Max(0.30f, maxCross + 0.09f), 0.28f, 0.52f), 2);
+        return (true, recTarget, recBlocked, maxCross);
     }
 
     private void UpdateHighPassForMic(MicrophoneType micType)
@@ -167,7 +203,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
         _camEncoder.SetBlockedProfile(_blockedEmbedding);
     }
 
-    public void StartVoiceEnrollmentRecording(EnrollmentRole role, float durationSeconds = 15f)
+    public void StartVoiceEnrollmentRecording(EnrollmentRole role, float durationSeconds = 15f, bool appendBlockedSlot = false)
     {
         lock (_enrollLock)
         {
@@ -176,6 +212,9 @@ public sealed class VoiceIsolationProcessor : IDisposable
             _enrollWritePos = 0;
             _enrollTargetSamples = totalSamples;
             _activeEnrollmentRole = role;
+            _appendBlockedSlot = appendBlockedSlot && role == EnrollmentRole.BlockedMute;
+            _enrollRecentDb = -70f;
+            _enrollVoicedSamples = 0;
             _isRecordingEnrollment = true;
         }
     }
@@ -194,12 +233,15 @@ public sealed class VoiceIsolationProcessor : IDisposable
         float[]? captured;
         int written;
         EnrollmentRole role;
+        bool appendSlot;
         lock (_enrollLock)
         {
             _isRecordingEnrollment = false;
             captured = _enrollCaptureBuf;
             written = _enrollWritePos;
             role = _activeEnrollmentRole;
+            appendSlot = _appendBlockedSlot;
+            _appendBlockedSlot = false;
             _enrollCaptureBuf = null;
         }
 
@@ -253,6 +295,27 @@ public sealed class VoiceIsolationProcessor : IDisposable
                         _targetTseEnrollment.Clone(),
                         _blockedEmbedding.Clone());
                 }
+            }
+
+            if (appendSlot && _blockedEmbedding.IsEnrolled && _blockedEmbedding.Embedding.Length == CamPlusPlusEncoder.EmbeddingDim)
+            {
+                var merged = _blockedEmbedding.Clone();
+                int maxExtras = CamPlusPlusEncoder.MaxBlockedVoiceSlots - 1;
+                while (merged.AdditionalEmbeddings.Count >= maxExtras && merged.AdditionalEmbeddings.Count > 0)
+                {
+                    merged.AdditionalEmbeddings.RemoveAt(0);
+                }
+                merged.AdditionalEmbeddings.Add((float[])blockedProf.Embedding.Clone());
+                merged.WindowCount += blockedProf.WindowCount;
+                merged.EnrolledAt = DateTime.Now;
+
+                _blockedEmbedding = merged;
+                _camEncoder.SetBlockedProfile(_blockedEmbedding);
+                return (true,
+                    $"Added voice/tone #{_blockedEmbedding.VoiceSlotCount} to Blocked Voice ({_blockedEmbedding.VoiceSlotCount}/{CamPlusPlusEncoder.MaxBlockedVoiceSlots} slots armed).",
+                    role,
+                    _targetTseEnrollment.Clone(),
+                    _blockedEmbedding.Clone());
             }
 
             _blockedEmbedding = blockedProf.Clone();
@@ -386,6 +449,14 @@ public sealed class VoiceIsolationProcessor : IDisposable
         float rmsIn = MathF.Sqrt(sumSqIn / HopSize);
         float inputDb = 20f * MathF.Log10(rmsIn + 1e-7f);
 
+        if (_isRecordingEnrollment)
+        {
+            float clampedIn = Math.Clamp(inputDb, -70f, 0f);
+            _enrollRecentDb = _enrollRecentDb <= -69f ? clampedIn : (0.72f * _enrollRecentDb + 0.28f * clampedIn);
+            if (inputDb > -48f)
+                _enrollVoicedSamples += HopSize;
+        }
+
         bool active = settings.FilterEnabled && !_isRecordingEnrollment;
         bool tseRunning = active && _tseEngine.IsModelLoaded && _tseEngine.IsEnrolled && settings.NeuralVoiceIsolation > 0.01f;
         bool rnRunning = active && settings.AiRnNoiseEnabled && _rnNoise.IsNativeLoaded && settings.AiRnNoiseStrength > 0.01f;
@@ -433,6 +504,43 @@ public sealed class VoiceIsolationProcessor : IDisposable
                             Interlocked.Exchange(ref _failoverInProgress, 0);
                         }
                     });
+                }
+            }
+            else if (IsAutoGpuFallbackActive && settings.DeviceMode == InferenceDeviceMode.DirectMlGpu)
+            {
+                if (inputDb < -49f && !_isRecordingEnrollment && !_isRecordingAbTest)
+                    _quietIdleHops++;
+                else
+                    _quietIdleHops = 0;
+
+                double sinceFallbackSec = (Stopwatch.GetTimestamp() - Interlocked.Read(ref _autoFallbackActivatedStamp)) / (double)Stopwatch.Frequency;
+                if (sinceFallbackSec >= 60.0 && _quietIdleHops >= 1500)
+                {
+                    _quietIdleHops = 0;
+                    Interlocked.Exchange(ref _autoFallbackActivatedStamp, Stopwatch.GetTimestamp());
+                    if (Interlocked.CompareExchange(ref _failoverInProgress, 1, 0) == 0)
+                    {
+                        ThreadPool.QueueUserWorkItem(_ =>
+                        {
+                            try
+                            {
+                                SwitchInferenceDevice(InferenceDeviceMode.DirectMlGpu, isAutoFallback: false);
+                                if (_tseEngine.IsRunningOnDirectMl && (_tseEngine.WarmupAvgStepMs <= 0.1f || _tseEngine.WarmupAvgStepMs < 18.5f))
+                                {
+                                    AutoFailoverTriggered?.Invoke("GPU load cleared — returned to DirectML GPU");
+                                }
+                                else
+                                {
+                                    SwitchInferenceDevice(InferenceDeviceMode.Cpu, isAutoFallback: true);
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                Interlocked.Exchange(ref _failoverInProgress, 0);
+                            }
+                        });
+                    }
                 }
             }
         }

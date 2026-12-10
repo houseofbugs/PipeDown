@@ -10,16 +10,34 @@ public sealed class SpeakerEmbeddingProfile
     public DateTime EnrolledAt { get; set; }
     public int WindowCount { get; set; }
     public float[] Embedding { get; set; } = [];
+    public List<float[]> AdditionalEmbeddings { get; set; } = [];
+
+    public int VoiceSlotCount =>
+        !IsEnrolled || Embedding.Length != CamPlusPlusEncoder.EmbeddingDim
+            ? 0
+            : 1 + AdditionalEmbeddings.Count(e => e is { Length: CamPlusPlusEncoder.EmbeddingDim });
+
+    public IEnumerable<float[]> GetAllValidEmbeddings()
+    {
+        if (IsEnrolled && Embedding.Length == CamPlusPlusEncoder.EmbeddingDim)
+        {
+            yield return Embedding;
+            foreach (var extra in AdditionalEmbeddings)
+            {
+                if (extra is { Length: CamPlusPlusEncoder.EmbeddingDim })
+                    yield return extra;
+            }
+        }
+    }
 
     public SpeakerEmbeddingProfile Clone() => new()
     {
         IsEnrolled = IsEnrolled,
         EnrolledAt = EnrolledAt,
-        WindowCount = windowCountSafe,
-        Embedding = (float[])Embedding.Clone()
+        WindowCount = WindowCount,
+        Embedding = (float[])Embedding.Clone(),
+        AdditionalEmbeddings = AdditionalEmbeddings.Select(a => (float[])a.Clone()).ToList()
     };
-
-    private int windowCountSafe => WindowCount;
 }
 
 /// <summary>
@@ -33,6 +51,7 @@ public sealed class CamPlusPlusEncoder : IDisposable
 {
     public const int SampleRate = 16000;
     public const int EmbeddingDim = 512;
+    public const int MaxBlockedVoiceSlots = 4;
 
     private const int FrameLen = 400;   // 25 ms @ 16 kHz
     private const int FrameShift = 160; // 10 ms @ 16 kHz
@@ -66,9 +85,9 @@ public sealed class CamPlusPlusEncoder : IDisposable
     private Thread? _workerThread;
     private volatile bool _disposed;
 
-    // Enrolled unit-norm 512-dim reference profiles
+    // Enrolled unit-norm 512-dim reference profiles (Blocked supports up to 4 voice/tone slots!)
     private volatile float[]? _targetEmbedding;
-    private volatile float[]? _blockedEmbedding;
+    private volatile float[][]? _blockedEmbeddings;
 
     private volatile float _liveTargetSimilarity;
     private volatile float _liveBlockedSimilarity;
@@ -77,7 +96,7 @@ public sealed class CamPlusPlusEncoder : IDisposable
     public string ActiveProvider => _activeProvider;
     public string Diagnostics { get; private set; } = "";
     public bool HasTargetProfile => _targetEmbedding is { Length: EmbeddingDim };
-    public bool HasBlockedProfile => _blockedEmbedding is { Length: EmbeddingDim };
+    public bool HasBlockedProfile => _blockedEmbeddings is { Length: > 0 };
 
     public float LiveTargetSimilarity => _liveTargetSimilarity;
     public float LiveBlockedSimilarity => _liveBlockedSimilarity;
@@ -98,10 +117,11 @@ public sealed class CamPlusPlusEncoder : IDisposable
 
     public void ReloadSession(InferenceDeviceMode mode)
     {
+        _ = mode; // CAM++ runs asynchronously every 64 ms on 80x62 mel frames (<1.2 ms on CPU); keep pinned off the GPU queue
         lock (_sessionLock)
         {
-            _session?.Dispose();
-            _session = null;
+            if (_session != null)
+                return;
 
             string modelPath = Path.Combine(AppContext.BaseDirectory, "Models", "wespeaker_campp.onnx");
             if (!File.Exists(modelPath))
@@ -111,34 +131,9 @@ public sealed class CamPlusPlusEncoder : IDisposable
                 return;
             }
 
-            if (mode == InferenceDeviceMode.DirectMlGpu)
-            {
-                InferenceSession? dmlCandidate = null;
-                try
-                {
-                    using var dmlOpts = CreateSessionOptions(useDirectMl: true);
-                    dmlCandidate = new InferenceSession(modelPath, dmlOpts);
-                    // Probe actual execution across dynamic T lengths (some DirectML drivers reject dynamic Opset-14 AveragePool in CAM++)
-                    var probeTensor = new DenseTensor<float>(new float[62 * NumMelBins], [1, 62, NumMelBins]);
-                    using var probeRes = dmlCandidate.Run([NamedOnnxValue.CreateFromTensor("feats", probeTensor)]);
-                    _ = probeRes[0].AsTensor<float>();
-
-                    _session = dmlCandidate;
-                    dmlCandidate = null;
-                    _activeProvider = "DirectML GPU";
-                    Diagnostics = "CAM++ 512-dim Ready (DirectML GPU)";
-                    return;
-                }
-                catch
-                {
-                    dmlCandidate?.Dispose();
-                    // Transparently bind off-thread CAM++ worker to AVX2 CPU while VoxLock v2 FP16 runs on DirectML GPU Tensor Cores
-                }
-            }
-
             try
             {
-                using var cpuOpts = CreateSessionOptions(useDirectMl: false);
+                using var cpuOpts = CreateSessionOptions();
                 _session = new InferenceSession(modelPath, cpuOpts);
                 _activeProvider = "CPU (Async Worker)";
                 Diagnostics = "CAM++ 512-dim Ready (CPU Async Worker)";
@@ -151,27 +146,16 @@ public sealed class CamPlusPlusEncoder : IDisposable
         }
     }
 
-    private static SessionOptions CreateSessionOptions(bool useDirectMl)
+    private static SessionOptions CreateSessionOptions()
     {
         var so = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
-            ExecutionMode = ExecutionMode.ORT_SEQUENTIAL
+            ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
+            IntraOpNumThreads = 2,
+            InterOpNumThreads = 1
         };
-
-        if (useDirectMl)
-        {
-            // DirectML strictly requires EnableMemoryPattern = false and ORT_SEQUENTIAL
-            so.EnableMemoryPattern = false;
-            so.AppendExecutionProvider_DML(0);
-        }
-        else
-        {
-            so.IntraOpNumThreads = 2;
-            so.InterOpNumThreads = 1;
-            so.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
-        }
-
+        so.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
         return so;
     }
 
@@ -186,11 +170,33 @@ public sealed class CamPlusPlusEncoder : IDisposable
 
     public void SetBlockedProfile(SpeakerEmbeddingProfile? profile)
     {
-        if (profile is { IsEnrolled: true, Embedding.Length: EmbeddingDim })
-            _blockedEmbedding = NormalizeCopy(profile.Embedding);
+        if (profile is { IsEnrolled: true })
+        {
+            var slots = profile.GetAllValidEmbeddings()
+                .Take(MaxBlockedVoiceSlots)
+                .Select(NormalizeCopy)
+                .ToArray();
+            _blockedEmbeddings = slots.Length > 0 ? slots : null;
+        }
         else
-            _blockedEmbedding = null;
+        {
+            _blockedEmbeddings = null;
+        }
         _liveBlockedSimilarity = 0f;
+    }
+
+    private static float MaxCosineSimilarity(ReadOnlySpan<float> unitEmb, float[][]? refs)
+    {
+        if (refs == null || refs.Length == 0)
+            return 0f;
+
+        float best = 0f;
+        for (int i = 0; i < refs.Length; i++)
+        {
+            float sim = CosineSimilarityUnit(unitEmb, refs[i]);
+            if (sim > best) best = sim;
+        }
+        return best;
     }
 
     /// <summary>
@@ -232,8 +238,8 @@ public sealed class CamPlusPlusEncoder : IDisposable
             if (_disposed) break;
 
             var targetRef = _targetEmbedding;
-            var blockedRef = _blockedEmbedding;
-            if ((targetRef == null && blockedRef == null) || !IsLoaded)
+            var blockedRefs = _blockedEmbeddings;
+            if ((targetRef == null && blockedRefs == null) || !IsLoaded)
             {
                 _liveTargetSimilarity = 0f;
                 _liveBlockedSimilarity = 0f;
@@ -287,9 +293,9 @@ public sealed class CamPlusPlusEncoder : IDisposable
                 _liveTargetSimilarity = 0f;
             }
 
-            if (blockedRef != null)
+            if (blockedRefs != null)
             {
-                float rawB = Math.Max(0f, CosineSimilarityUnit(embBuf, blockedRef));
+                float rawB = MaxCosineSimilarity(embBuf, blockedRefs);
                 // Fast rise (0.78 weight) when blocked speaker starts talking so single-talk clamp triggers immediately!
                 _liveBlockedSimilarity = rawB > _liveBlockedSimilarity
                     ? 0.22f * _liveBlockedSimilarity + 0.78f * rawB
@@ -330,7 +336,7 @@ public sealed class CamPlusPlusEncoder : IDisposable
             return (0f, 0f);
 
         float tSim = _targetEmbedding != null ? Math.Max(0f, CosineSimilarityUnit(emb, _targetEmbedding)) : 0f;
-        float bSim = _blockedEmbedding != null ? Math.Max(0f, CosineSimilarityUnit(emb, _blockedEmbedding)) : 0f;
+        float bSim = MaxCosineSimilarity(emb, _blockedEmbeddings);
         return (tSim, bSim);
     }
 

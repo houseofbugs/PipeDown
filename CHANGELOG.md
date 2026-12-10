@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.1.1 — Multi-Voice Blocklist, Vocal-Range Ensemble, Auto-Calibration, Live Mic Coach & Profile Backup
+
+- **Dynamic Vocal-Range Enrollment Ensemble (`VoxLock v2`):**
+  - Fixed multi-phrase enrollment to ensemble `enroll_n` spectral normalization templates across voiced windows and build a 3-second **Dynamic Vocal-Range Mosaic** combining quiet conversational speech, normal talking, and louder projected gaming callouts.
+- **Multi-Voice / Multi-Tone Blocklist (`+ Add` up to 4 Slots):**
+  - Added multi-slot blocked voice profiles (`ver=2` backward-compatible `blocked_embedding.bin`) evaluated via real-time `max`-cosine matching so **Blocked Voice** can hard-mute both casual talk and loud yelling — or up to 4 different people in the room — without diluting a single centroid vector.
+- **Smart Auto-Calibration & Live Mic-Mute Coach:**
+  - Automatically computes optimal **My Voice Sensitivity** and **Blocked Voice Threshold** right after enrollment from measured cross-voice similarity margins, plus a 1-click **Auto-Tune** button in **Settings → Calibration**.
+  - Live voice level & hardware-mute coaching during the 6–15s enrollment recording immediately alerts if your headset mute switch is on or input is clipping.
+- **Idle Automatic Return to DirectML GPU & Instant `CAM++` Startup:**
+  - Automatically probes and switches back from `CPU (Auto-Fallback)` to `DirectML GPU (High-Priority Compute)` during quiet mic idle periods once game GPU load clears, and pins `CAM++` directly to `CPU (Async Worker)` for instant startup.
+- **System Tray Power Menu, `.pipedown` Backup & Leaner Packages:**
+  - Upgraded dark system tray right-click menu with 1-click **Preset modes**, **Blocked Voice Clamp** toggle, dynamic **Microphone** switcher, and **Check for Updates**.
+  - Added 1-click **Export / Import Voice Profile Backup (`.pipedown`)** in **Settings → System**, fixed `PreferredInputDeviceId` persistence, froze all 30 FPS UI brushes for zero GC allocations, stripped unused non-English `.NET` satellite folders and `DirectML.Debug.dll`, and added automated tag-triggered GitHub Release CI (`.github/workflows/release.yml`).
+
 ## v1.1.0 — Gaming Anti-Stutter Audio Engine & Verified GitHub Auto-Updater
 
 - **Gaming Anti-Stutter Audio Engine (Zero-Chop Under 100% GPU Load):**

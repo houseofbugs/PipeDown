@@ -1,4 +1,6 @@
 using System.IO;
+using System.IO.Compression;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using PipeDown.Dsp;
@@ -180,7 +182,107 @@ public static class AppStorage
         DeleteFileSafe(BlockedEmbeddingPath);
     }
 
-    private static SpeakerEmbeddingProfile LoadEmbeddingFile(string path)
+    private static readonly string[] BackupTrackedFiles =
+    [
+        "settings.json",
+        "target_tse_profile.bin",
+        "target_embedding.bin",
+        "blocked_embedding.bin"
+    ];
+
+    public static (bool Success, string Message) ExportProfileBackup(string destinationZipPath, string? overrideAppDataDir = null)
+    {
+        if (string.IsNullOrWhiteSpace(destinationZipPath))
+            return (false, "Invalid backup file path.");
+
+        string srcDir = overrideAppDataDir ?? GetAppDataDirectory();
+        string stageDir = Path.Combine(Path.GetTempPath(), "PipeDown_BackupExport_" + Guid.NewGuid().ToString("N")[..8]);
+
+        try
+        {
+            Directory.CreateDirectory(stageDir);
+            int copied = 0;
+            foreach (string name in BackupTrackedFiles)
+            {
+                string src = Path.Combine(srcDir, name);
+                if (File.Exists(src))
+                {
+                    File.Copy(src, Path.Combine(stageDir, name), overwrite: true);
+                    copied++;
+                }
+            }
+
+            if (copied == 0)
+                return (false, "No enrolled voice profiles or saved settings found to export yet.");
+
+            var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 1);
+            string manifest = JsonSerializer.Serialize(new
+            {
+                FormatVersion = 1,
+                AppVersion = $"{ver.Major}.{ver.Minor}.{ver.Build}",
+                ExportedAtUtc = DateTime.UtcNow
+            }, JsonOptions);
+            File.WriteAllText(Path.Combine(stageDir, "backup_manifest.json"), manifest, new UTF8Encoding(false));
+
+            string? destParent = Path.GetDirectoryName(destinationZipPath);
+            if (!string.IsNullOrEmpty(destParent))
+                Directory.CreateDirectory(destParent);
+
+            DeleteFileSafe(destinationZipPath);
+            ZipFile.CreateFromDirectory(stageDir, destinationZipPath, CompressionLevel.Optimal, includeBaseDirectory: false);
+            return (true, $"Exported voice backup ({copied} profile/config files) to {Path.GetFileName(destinationZipPath)}.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Backup export failed: {ex.Message}");
+        }
+        finally
+        {
+            try { Directory.Delete(stageDir, recursive: true); } catch { }
+        }
+    }
+
+    public static (bool Success, string Message) ImportProfileBackup(string sourceZipPath, string? overrideAppDataDir = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceZipPath) || !File.Exists(sourceZipPath))
+            return (false, "Selected backup file does not exist.");
+
+        string dstDir = overrideAppDataDir ?? GetAppDataDirectory();
+        try
+        {
+            Directory.CreateDirectory(dstDir);
+            using var archive = ZipFile.OpenRead(sourceZipPath);
+
+            var restored = new List<string>();
+            foreach (var entry in archive.Entries)
+            {
+                string name = Path.GetFileName(entry.FullName);
+                if (!BackupTrackedFiles.Any(f => string.Equals(f, name, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                if (entry.Length <= 0 || entry.Length > 16 * 1024 * 1024)
+                    return (false, $"Backup entry '{name}' has an invalid file size.");
+
+                string canonicalName = BackupTrackedFiles.First(f => string.Equals(f, name, StringComparison.OrdinalIgnoreCase));
+                string targetFile = Path.Combine(dstDir, canonicalName);
+                string tmpFile = targetFile + ".import.tmp";
+                entry.ExtractToFile(tmpFile, overwrite: true);
+                File.Move(tmpFile, targetFile, overwrite: true);
+                restored.Add(canonicalName);
+            }
+
+            if (restored.Count == 0)
+                return (false, "Archive does not contain any valid PipeDown voice profile or settings files.");
+
+            return (true, $"Restored {restored.Count} items ({string.Join(", ", restored)}).");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Backup import failed: {ex.Message}");
+        }
+    }
+
+    internal static SpeakerEmbeddingProfile LoadEmbeddingFile(string path)
     {
         try
         {
@@ -192,7 +294,7 @@ public static class AppStorage
 
             uint magic = br.ReadUInt32();
             int ver = br.ReadInt32();
-            if (magic != EmbMagic || ver != 1)
+            if (magic != EmbMagic || (ver != 1 && ver != 2))
                 return new SpeakerEmbeddingProfile();
 
             long ticks = br.ReadInt64();
@@ -201,12 +303,25 @@ public static class AppStorage
             if (vec.Length == 0)
                 return new SpeakerEmbeddingProfile();
 
+            var extras = new List<float[]>();
+            if (ver >= 2 && fs.Position + sizeof(int) <= fs.Length)
+            {
+                int extraCount = Math.Clamp(br.ReadInt32(), 0, 8);
+                for (int i = 0; i < extraCount && fs.Position < fs.Length; i++)
+                {
+                    float[] exVec = ReadFloatArray(br);
+                    if (exVec.Length > 0)
+                        extras.Add(exVec);
+                }
+            }
+
             return new SpeakerEmbeddingProfile
             {
                 IsEnrolled = true,
                 EnrolledAt = new DateTime(ticks, DateTimeKind.Utc).ToLocalTime(),
                 WindowCount = windowCount,
-                Embedding = vec
+                Embedding = vec,
+                AdditionalEmbeddings = extras
             };
         }
         catch
@@ -215,7 +330,7 @@ public static class AppStorage
         }
     }
 
-    private static void SaveEmbeddingFile(string path, SpeakerEmbeddingProfile profile)
+    internal static void SaveEmbeddingFile(string path, SpeakerEmbeddingProfile profile)
     {
         try
         {
@@ -230,10 +345,21 @@ public static class AppStorage
             using (var bw = new BinaryWriter(fs, Encoding.UTF8))
             {
                 bw.Write(EmbMagic);
-                bw.Write(1);
+                bw.Write(2);
                 bw.Write(profile.EnrolledAt.ToUniversalTime().Ticks);
                 bw.Write(profile.WindowCount);
                 WriteFloatArray(bw, profile.Embedding);
+
+                var validExtras = profile.AdditionalEmbeddings
+                    .Where(e => e is { Length: > 0 })
+                    .Take(CamPlusPlusEncoder.MaxBlockedVoiceSlots - 1)
+                    .ToList();
+                bw.Write(validExtras.Count);
+                foreach (var exVec in validExtras)
+                {
+                    WriteFloatArray(bw, exVec);
+                }
+
                 bw.Flush();
                 fs.Flush(flushToDisk: true);
             }

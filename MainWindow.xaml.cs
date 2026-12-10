@@ -25,6 +25,33 @@ public partial class MainWindow : Window
     private static readonly System.Windows.Media.Color AppleSubtleGray = System.Windows.Media.Color.FromRgb(99, 99, 102);
     private static readonly System.Windows.Media.Color AppleIdleBar = System.Windows.Media.Color.FromRgb(58, 58, 60);
 
+    // Pre-frozen brushes for zero-GC 30 FPS telemetry rendering
+    private static readonly SolidColorBrush BrushGreen = FreezeBrush(AppleGreen);
+    private static readonly SolidColorBrush BrushBlue = FreezeBrush(AppleBlue);
+    private static readonly SolidColorBrush BrushRed = FreezeBrush(AppleRed);
+    private static readonly SolidColorBrush BrushAmber = FreezeBrush(AppleAmber);
+    private static readonly SolidColorBrush BrushMuted = FreezeBrush(AppleMuted);
+    private static readonly SolidColorBrush BrushSubtleGray = FreezeBrush(AppleSubtleGray);
+    private static readonly SolidColorBrush BrushIdleBar = FreezeBrush(AppleIdleBar);
+
+    private static readonly SolidColorBrush BadgeBgGreen = FreezeBrush(System.Windows.Media.Color.FromArgb(36, 48, 209, 88));
+    private static readonly SolidColorBrush BadgeBorderGreen = FreezeBrush(System.Windows.Media.Color.FromArgb(72, 48, 209, 88));
+    private static readonly SolidColorBrush BadgeBgBlue = FreezeBrush(System.Windows.Media.Color.FromArgb(36, 10, 132, 255));
+    private static readonly SolidColorBrush BadgeBorderBlue = FreezeBrush(System.Windows.Media.Color.FromArgb(72, 10, 132, 255));
+    private static readonly SolidColorBrush BadgeBgRed = FreezeBrush(System.Windows.Media.Color.FromArgb(36, 255, 69, 58));
+    private static readonly SolidColorBrush BadgeBorderRed = FreezeBrush(System.Windows.Media.Color.FromArgb(72, 255, 69, 58));
+    private static readonly SolidColorBrush BadgeBgAmber = FreezeBrush(System.Windows.Media.Color.FromArgb(36, 255, 159, 10));
+    private static readonly SolidColorBrush BadgeBorderAmber = FreezeBrush(System.Windows.Media.Color.FromArgb(72, 255, 159, 10));
+    private static readonly SolidColorBrush BadgeBgMuted = FreezeBrush(System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+    private static readonly SolidColorBrush BadgeBorderMuted = FreezeBrush(System.Windows.Media.Color.FromArgb(72, 142, 142, 147));
+
+    private static SolidColorBrush FreezeBrush(System.Windows.Media.Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
     private readonly AudioEngine _audioEngine = new();
     private readonly DispatcherTimer _uiTimer;
 
@@ -40,6 +67,12 @@ public partial class MainWindow : Window
     private Forms.NotifyIcon? _trayIcon;
     private Forms.ToolStripMenuItem? _trayOpenItem;
     private Forms.ToolStripMenuItem? _trayToggleItem;
+    private Forms.ToolStripMenuItem? _trayPresetPoliteItem;
+    private Forms.ToolStripMenuItem? _trayPresetSelectiveItem;
+    private Forms.ToolStripMenuItem? _trayPresetMuzzleItem;
+    private Forms.ToolStripMenuItem? _trayBlockedClampItem;
+    private Forms.ToolStripMenuItem? _trayMicMenu;
+    private Forms.ToolStripMenuItem? _trayUpdateItem;
     private Forms.ToolStripMenuItem? _trayExitItem;
     private System.Drawing.Icon? _iconActive;
     private System.Drawing.Icon? _iconBypassed;
@@ -158,17 +191,17 @@ public partial class MainWindow : Window
         double inLevel = Math.Clamp((tel.InputDb + 62.0) / 52.0, 0.0, 1.0);
         double outLevel = tel.OutputDb <= -68f ? 0.0 : Math.Clamp((tel.OutputDb + 62.0) / 52.0, 0.0, 1.0);
 
-        System.Windows.Media.Color barColor;
+        SolidColorBrush brush;
         double drive;
 
         if (!_settings.FilterEnabled)
         {
-            barColor = AppleSubtleGray;
+            brush = BrushSubtleGray;
             drive = inLevel * 0.7;
         }
         else if (_audioEngine.IsMicDisconnectedWaiting)
         {
-            barColor = AppleAmber;
+            brush = BrushAmber;
             drive = 0.12;
         }
         else
@@ -176,26 +209,23 @@ public partial class MainWindow : Window
             switch (tel.SpeakerStatus)
             {
                 case LiveSpeakerStatus.TargetSpeaking:
-                    barColor = AppleGreen;
+                    brush = BrushGreen;
                     drive = Math.Max(0.18, Math.Max(outLevel, inLevel * 0.85));
                     break;
                 case LiveSpeakerStatus.BothSpeaking:
-                    barColor = AppleBlue;
+                    brush = BrushBlue;
                     drive = Math.Max(0.22, Math.Max(outLevel, inLevel));
                     break;
                 case LiveSpeakerStatus.BlockedMuted:
-                    barColor = AppleRed;
+                    brush = BrushRed;
                     drive = 0.14 + inLevel * 0.16;
                     break;
                 default:
-                    barColor = AppleIdleBar;
+                    brush = BrushIdleBar;
                     drive = 0.04 + inLevel * 0.12;
                     break;
             }
         }
-
-        var brush = new SolidColorBrush(barColor);
-        brush.Freeze();
 
         for (int i = 0; i < _vizBars.Count; i++)
         {
@@ -396,7 +426,10 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(() =>
         {
             RefreshProviderStatusText();
-            ShowHotkeyOsdIfEnabled("CPU", "GPU saturated — switched to CPU", AppleAmber);
+            if (_audioEngine.Processor.IsAutoGpuFallbackActive)
+                ShowHotkeyOsdIfEnabled("CPU", "GPU saturated — switched to CPU", AppleAmber);
+            else
+                ShowHotkeyOsdIfEnabled("GPU", "GPU ready — returned to DirectML", AppleGreen);
         });
     }
 
@@ -785,7 +818,8 @@ public partial class MainWindow : Window
 
         var menu = new Forms.ContextMenuStrip
         {
-            ShowImageMargin = false,
+            ShowImageMargin = true,
+            ShowCheckMargin = true,
             BackColor = System.Drawing.Color.FromArgb(28, 28, 30),
             ForeColor = System.Drawing.Color.FromArgb(245, 245, 247),
             Font = new System.Drawing.Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Regular),
@@ -793,18 +827,70 @@ public partial class MainWindow : Window
             Padding = new Forms.Padding(4)
         };
 
-        _trayOpenItem = new Forms.ToolStripMenuItem("Open PipeDown") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(8, 4, 8, 4) };
+        _trayOpenItem = new Forms.ToolStripMenuItem("Open PipeDown")
+        {
+            ForeColor = System.Drawing.Color.White,
+            Font = new System.Drawing.Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Bold),
+            Padding = new Forms.Padding(6, 4, 8, 4)
+        };
         _trayOpenItem.Click += (_, _) => Dispatcher.Invoke(RestoreFromTray);
 
-        _trayToggleItem = new Forms.ToolStripMenuItem("Bypass / Resume Isolation") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(8, 4, 8, 4) };
+        _trayToggleItem = new Forms.ToolStripMenuItem("Bypass / Resume Isolation") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
         _trayToggleItem.Click += (_, _) => Dispatcher.Invoke(ToggleMasterFilter);
 
-        _trayExitItem = new Forms.ToolStripMenuItem("Quit PipeDown") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(8, 4, 8, 4) };
+        _trayPresetPoliteItem = new Forms.ToolStripMenuItem("Mode: Polite Nod") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 3, 8, 3) };
+        _trayPresetPoliteItem.Click += (_, _) => Dispatcher.Invoke(() => ApplyPresetViaHotkey(IsolationPreset.PoliteNod, "", "Mode: Polite Nod", AppleGreen));
+
+        _trayPresetSelectiveItem = new Forms.ToolStripMenuItem("Mode: Selective Hearing") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 3, 8, 3) };
+        _trayPresetSelectiveItem.Click += (_, _) => Dispatcher.Invoke(() => ApplyPresetViaHotkey(IsolationPreset.SelectiveHearing, "", "Mode: Selective Hearing", AppleBlue));
+
+        _trayPresetMuzzleItem = new Forms.ToolStripMenuItem("Mode: Full Muzzle") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 3, 8, 3) };
+        _trayPresetMuzzleItem.Click += (_, _) => Dispatcher.Invoke(() => ApplyPresetViaHotkey(IsolationPreset.FullMuzzle, "", "Mode: Full Muzzle", AppleRed));
+
+        _trayBlockedClampItem = new Forms.ToolStripMenuItem("Blocked Voice Clamp") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
+        _trayBlockedClampItem.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            _settings.BlockedVoiceEnabled = !_settings.BlockedVoiceEnabled;
+            _audioEngine.Processor.UpdateSettings(_settings);
+            SyncUiFromSettings();
+            RefreshEnrollmentSummaries();
+            SaveSettingsOnly();
+        });
+
+        _trayMicMenu = new Forms.ToolStripMenuItem("Microphone") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
+        if (_trayMicMenu.DropDown is Forms.ToolStripDropDownMenu subDrop)
+        {
+            subDrop.BackColor = System.Drawing.Color.FromArgb(28, 28, 30);
+            subDrop.ForeColor = System.Drawing.Color.FromArgb(245, 245, 247);
+            subDrop.Renderer = new DarkTrayMenuRenderer();
+            subDrop.ShowImageMargin = true;
+            subDrop.ShowCheckMargin = true;
+        }
+
+        _trayUpdateItem = new Forms.ToolStripMenuItem("Check for Updates...") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
+        _trayUpdateItem.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            RestoreFromTray();
+            OpenSettingsView("system");
+            CheckUpdatesBtn_Click(this, new RoutedEventArgs());
+        });
+
+        _trayExitItem = new Forms.ToolStripMenuItem("Quit PipeDown") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
         _trayExitItem.Click += (_, _) => Dispatcher.Invoke(ExitApplication);
+
+        menu.Opening += (_, _) => Dispatcher.Invoke(PopulateTrayMenuDynamicState);
 
         menu.Items.Add(_trayOpenItem);
         menu.Items.Add(_trayToggleItem);
         menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add(_trayPresetPoliteItem);
+        menu.Items.Add(_trayPresetSelectiveItem);
+        menu.Items.Add(_trayPresetMuzzleItem);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add(_trayBlockedClampItem);
+        menu.Items.Add(_trayMicMenu);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add(_trayUpdateItem);
         menu.Items.Add(_trayExitItem);
 
         _trayIcon = new Forms.NotifyIcon
@@ -815,6 +901,30 @@ public partial class MainWindow : Window
             ContextMenuStrip = menu
         };
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+        UpdateTrayVisualState();
+    }
+
+    private void PopulateTrayMenuDynamicState()
+    {
+        UpdateTrayVisualState();
+        if (_trayMicMenu == null) return;
+
+        _trayMicMenu.DropDownItems.Clear();
+        var physCaptures = _captureDevices.Where(d => !d.IsVirtualCable).ToList();
+        string? curId = _audioEngine.ActiveInputDeviceId ?? _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId;
+
+        foreach (var dev in physCaptures)
+        {
+            var capturedDev = dev;
+            var item = new Forms.ToolStripMenuItem(capturedDev.Name)
+            {
+                ForeColor = System.Drawing.Color.White,
+                Checked = string.Equals(capturedDev.Id, curId, StringComparison.OrdinalIgnoreCase)
+            };
+            item.Click += (_, _) => Dispatcher.Invoke(() => ApplySelectedPhysicalMic(capturedDev));
+            _trayMicMenu.DropDownItems.Add(item);
+        }
+        _trayMicMenu.Enabled = physCaptures.Count > 0;
     }
 
     private void UpdateTrayVisualState()
@@ -827,6 +937,17 @@ public partial class MainWindow : Window
             _trayToggleItem.Text = _settings.FilterEnabled
                 ? "Bypass Isolation (Pass Raw Mic)"
                 : "Enable Isolation (Block Other Voices)";
+        }
+        if (_trayPresetPoliteItem != null)
+            _trayPresetPoliteItem.Checked = _settings.FilterEnabled && _settings.ActivePreset == IsolationPreset.PoliteNod;
+        if (_trayPresetSelectiveItem != null)
+            _trayPresetSelectiveItem.Checked = _settings.FilterEnabled && _settings.ActivePreset == IsolationPreset.SelectiveHearing;
+        if (_trayPresetMuzzleItem != null)
+            _trayPresetMuzzleItem.Checked = _settings.FilterEnabled && _settings.ActivePreset == IsolationPreset.FullMuzzle;
+        if (_trayBlockedClampItem != null)
+        {
+            _trayBlockedClampItem.Enabled = _blockedEmbedding.IsEnrolled;
+            _trayBlockedClampItem.Checked = _blockedEmbedding.IsEnrolled && _settings.BlockedVoiceEnabled;
         }
     }
 
@@ -1049,29 +1170,32 @@ public partial class MainWindow : Window
 
         if (_blockedEmbedding.IsEnrolled)
         {
-            BlockedProfilePill.Background = new SolidColorBrush(_settings.BlockedVoiceEnabled
-                ? System.Windows.Media.Color.FromArgb(36, 255, 69, 58)
-                : System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
-            BlockedProfilePillText.Text = _settings.BlockedVoiceEnabled ? "Armed" : "Paused";
-            BlockedProfilePillText.Foreground = new SolidColorBrush(_settings.BlockedVoiceEnabled ? AppleRed : AppleMuted);
+            int slots = _blockedEmbedding.VoiceSlotCount;
+            string slotSuffix = slots > 1 ? $" · {slots} voices/tones armed" : "";
+            BlockedProfilePill.Background = _settings.BlockedVoiceEnabled ? BadgeBgRed : BadgeBgMuted;
+            BlockedProfilePillText.Text = _settings.BlockedVoiceEnabled ? (slots > 1 ? $"Armed ({slots})" : "Armed") : "Paused";
+            BlockedProfilePillText.Foreground = _settings.BlockedVoiceEnabled ? BrushRed : BrushMuted;
             BlockedEnrollmentStatusText.Text = _settings.BlockedVoiceEnabled
-                ? "Hard mute (-∞ dB) when only they speak"
+                ? $"Hard mute (-∞ dB) when only they speak{slotSuffix}"
                 : "Blocked voice profile paused";
             EnrollBlockedBtn.Content = "Re-Enroll";
+            AddBlockedVoiceBtn.Visibility = slots < CamPlusPlusEncoder.MaxBlockedVoiceSlots ? Visibility.Visible : Visibility.Collapsed;
             BlockedAvatarBadge.Opacity = _settings.BlockedVoiceEnabled ? 1.0 : 0.45;
         }
         else
         {
-            BlockedProfilePill.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+            BlockedProfilePill.Background = BadgeBgMuted;
             BlockedProfilePillText.Text = "Optional";
-            BlockedProfilePillText.Foreground = new SolidColorBrush(AppleMuted);
+            BlockedProfilePillText.Foreground = BrushMuted;
             BlockedEnrollmentStatusText.Text = "Optionally enroll a nearby speaker to clamp";
             EnrollBlockedBtn.Content = "Enroll";
+            AddBlockedVoiceBtn.Visibility = Visibility.Collapsed;
             BlockedAvatarBadge.Opacity = 0.55;
         }
 
         ResetBlockedProfileBtn.IsEnabled = _blockedEmbedding.IsEnrolled;
         ResetBlockedProfileBtn.Opacity = _blockedEmbedding.IsEnrolled ? 1.0 : 0.35;
+        UpdateTrayVisualState();
     }
 
     private void UpdateMasterPowerVisuals()
@@ -1081,7 +1205,7 @@ public partial class MainWindow : Window
         MasterToggleSwitch.IsChecked = _settings.FilterEnabled;
         _suppressUiEvents = prev;
 
-        HeaderActiveDot.Fill = new SolidColorBrush(_settings.FilterEnabled ? AppleGreen : AppleSubtleGray);
+        HeaderActiveDot.Fill = _settings.FilterEnabled ? BrushGreen : BrushSubtleGray;
     }
 
     private void UiTimer_Tick(object? sender, EventArgs e)
@@ -1115,15 +1239,14 @@ public partial class MainWindow : Window
             if (hOutW > 10)
             {
                 HomeOutputMeterFill.Width = hOutW * outFrac;
-                var outCol = tel.SpeakerStatus == LiveSpeakerStatus.BlockedMuted
-                    ? AppleRed
-                    : (tel.SpeakerStatus == LiveSpeakerStatus.BothSpeaking ? AppleBlue : AppleGreen);
-                HomeOutputMeterFill.Background = new SolidColorBrush(outCol);
+                HomeOutputMeterFill.Background = tel.SpeakerStatus == LiveSpeakerStatus.BlockedMuted
+                    ? BrushRed
+                    : (tel.SpeakerStatus == LiveSpeakerStatus.BothSpeaking ? BrushBlue : BrushGreen);
             }
 
             HomeInputDbText.Text = inDbStr;
             HomeOutputDbText.Text = outDbStr;
-            HomeOutputDbText.Foreground = new SolidColorBrush(outFrac > 0 ? AppleGreen : AppleMuted);
+            HomeOutputDbText.Foreground = outFrac > 0 ? BrushGreen : BrushMuted;
         }
 
         // Update Settings -> Calibration Detailed Meters & Similarity Bars
@@ -1154,17 +1277,17 @@ public partial class MainWindow : Window
             if (tel.IsBlockedVoiceClamped)
             {
                 SuppressedStatusText.Text = "Clamped (-∞)";
-                SuppressedStatusText.Foreground = new SolidColorBrush(AppleRed);
+                SuppressedStatusText.Foreground = BrushRed;
             }
             else if (tel.IsOtherVoiceSuppressed)
             {
                 SuppressedStatusText.Text = $"-{tel.SuppressionReductionDb:F0} dB";
-                SuppressedStatusText.Foreground = new SolidColorBrush(AppleAmber);
+                SuppressedStatusText.Foreground = BrushAmber;
             }
             else
             {
                 SuppressedStatusText.Text = "Quiet";
-                SuppressedStatusText.Foreground = new SolidColorBrush(AppleMuted);
+                SuppressedStatusText.Foreground = BrushMuted;
             }
 
             double tSimW = TargetSimTrack.ActualWidth;
@@ -1194,35 +1317,35 @@ public partial class MainWindow : Window
         // Hero + Calibration Status Pill
         if (_audioEngine.IsMicDisconnectedWaiting)
         {
-            SetLiveBadgeVisual("Mic Disconnected", AppleAmber, System.Windows.Media.Color.FromArgb(36, 255, 159, 10));
+            SetLiveBadgeVisual("Mic Disconnected", BrushAmber, BadgeBgAmber, BadgeBorderAmber);
         }
         else if (!string.IsNullOrEmpty(_audioEngine.ActiveError))
         {
-            SetLiveBadgeVisual(_audioEngine.ActiveError, AppleRed, System.Windows.Media.Color.FromArgb(36, 255, 69, 58));
+            SetLiveBadgeVisual(_audioEngine.ActiveError, BrushRed, BadgeBgRed, BadgeBorderRed);
         }
         else if (!_settings.FilterEnabled)
         {
-            SetLiveBadgeVisual("Bypassed", AppleMuted, System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+            SetLiveBadgeVisual("Bypassed", BrushMuted, BadgeBgMuted, BadgeBorderMuted);
         }
         else if (!_targetTseEnrollment.IsEnrolled)
         {
-            SetLiveBadgeVisual("Enroll Voice to Begin", AppleAmber, System.Windows.Media.Color.FromArgb(36, 255, 159, 10));
+            SetLiveBadgeVisual("Enroll Voice to Begin", BrushAmber, BadgeBgAmber, BadgeBorderAmber);
         }
         else
         {
             switch (tel.SpeakerStatus)
             {
                 case LiveSpeakerStatus.BlockedMuted:
-                    SetLiveBadgeVisual("Other Voice Muted", AppleRed, System.Windows.Media.Color.FromArgb(36, 255, 69, 58));
+                    SetLiveBadgeVisual("Other Voice Muted", BrushRed, BadgeBgRed, BadgeBorderRed);
                     break;
                 case LiveSpeakerStatus.BothSpeaking:
-                    SetLiveBadgeVisual("Isolating My Voice", AppleBlue, System.Windows.Media.Color.FromArgb(36, 10, 132, 255));
+                    SetLiveBadgeVisual("Isolating My Voice", BrushBlue, BadgeBgBlue, BadgeBorderBlue);
                     break;
                 case LiveSpeakerStatus.TargetSpeaking:
-                    SetLiveBadgeVisual("My Voice", AppleGreen, System.Windows.Media.Color.FromArgb(36, 48, 209, 88));
+                    SetLiveBadgeVisual("My Voice", BrushGreen, BadgeBgGreen, BadgeBorderGreen);
                     break;
                 default:
-                    SetLiveBadgeVisual("Idle", AppleMuted, System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+                    SetLiveBadgeVisual("Idle", BrushMuted, BadgeBgMuted, BadgeBorderMuted);
                     break;
             }
         }
@@ -1235,28 +1358,61 @@ public partial class MainWindow : Window
             WizMicDbText.Text = inDbStr;
         }
 
-        // Enrollment Progress (Onboarding Wizard Steps 3 & 4 OR Re-Enroll Modal)
+        // Enrollment Progress + Live Mic-Mute & Level Coach
         if (_audioEngine.Processor.IsRecordingEnrollment)
         {
             float p = _audioEngine.Processor.EnrollmentProgress * 100f;
             float elapsedSec = _audioEngine.Processor.EnrollmentElapsedSeconds;
             float totalSec = Math.Max(1f, _audioEngine.Processor.EnrollmentDurationSeconds);
-            bool canFinishEarly = elapsedSec >= 6.0f;
+            float liveDb = _audioEngine.Processor.EnrollmentLiveInputDb;
+            float voicedSec = _audioEngine.Processor.EnrollmentVoicedSeconds;
+            bool isTargetRole = _audioEngine.Processor.ActiveEnrollmentRole == EnrollmentRole.TargetKeep;
+            bool canFinishEarly = elapsedSec >= 6.0f && voicedSec >= 2.5f;
+
+            string coachMsg;
+            SolidColorBrush coachBrush;
+            if (elapsedSec >= 1.8f && voicedSec < 0.25f && liveDb < -52f)
+            {
+                coachMsg = "No mic signal — check headset mute switch!";
+                coachBrush = BrushAmber;
+            }
+            else if (liveDb > -4.5f)
+            {
+                coachMsg = "Signal hot — speak slightly further from mic";
+                coachBrush = BrushAmber;
+            }
+            else if (canFinishEarly)
+            {
+                coachMsg = "Great voice level — keep reading or click Done";
+                coachBrush = BrushGreen;
+            }
+            else if (liveDb > -48f)
+            {
+                coachMsg = isTargetRole ? "Good voice level — keep reading aloud..." : "Capturing room voice — keep talking...";
+                coachBrush = isTargetRole ? BrushBlue : BrushRed;
+            }
+            else
+            {
+                coachMsg = isTargetRole ? "Listening — start reading aloud..." : "Stay quiet while other speaker talks...";
+                coachBrush = BrushMuted;
+            }
 
             if (OnboardingView.Visibility == Visibility.Visible)
             {
-                if (_audioEngine.Processor.ActiveEnrollmentRole == EnrollmentRole.TargetKeep)
+                if (isTargetRole)
                 {
                     WizTargetProgressBar.Value = p;
                     WizTargetTimeText.Text = $"{elapsedSec:F1}s / {totalSec:F0}s";
-                    WizTargetStatusLabel.Text = canFinishEarly ? "Keep reading — or click Done now" : "Listening to your voice...";
+                    WizTargetStatusLabel.Text = coachMsg;
+                    WizTargetStatusLabel.Foreground = coachBrush;
                     WizFinishTargetEarlyBtn.IsEnabled = canFinishEarly;
                 }
                 else
                 {
                     WizBlockedProgressBar.Value = p;
                     WizBlockedTimeText.Text = $"{elapsedSec:F1}s / {totalSec:F0}s";
-                    WizBlockedStatusLabel.Text = canFinishEarly ? "Keep reading — or click Done now" : "Capturing room voice...";
+                    WizBlockedStatusLabel.Text = coachMsg;
+                    WizBlockedStatusLabel.Foreground = coachBrush;
                     WizFinishBlockedEarlyBtn.IsEnabled = canFinishEarly;
                 }
             }
@@ -1264,7 +1420,8 @@ public partial class MainWindow : Window
             {
                 EnrollProgressBar.Value = p;
                 EnrollPercentLabel.Text = $"{elapsedSec:F1}s / {totalSec:F0}s";
-                EnrollProgressStatus.Text = canFinishEarly ? "Keep reading — or click Done now" : "Capturing voiceprint...";
+                EnrollProgressStatus.Text = coachMsg;
+                EnrollProgressStatus.Foreground = coachBrush;
                 FinishEnrollEarlyBtn.IsEnabled = canFinishEarly;
             }
 
@@ -1296,14 +1453,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SetLiveBadgeVisual(string text, System.Windows.Media.Color accent, System.Windows.Media.Color bg)
+    private void SetLiveBadgeVisual(string text, SolidColorBrush accentBrush, SolidColorBrush bgBrush, SolidColorBrush borderBrush)
     {
-        var accentBrush = new SolidColorBrush(accent);
         LiveStateText.Text = text;
         LiveStateText.Foreground = accentBrush;
         LiveStateDot.Fill = accentBrush;
-        LiveStateBadgeBorder.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(72, accent.R, accent.G, accent.B));
-        LiveStateBadgeBorder.Background = new SolidColorBrush(bg);
+        LiveStateBadgeBorder.BorderBrush = borderBrush;
+        LiveStateBadgeBorder.Background = bgBrush;
 
         CalLiveStateText.Text = text;
         CalLiveStateText.Foreground = accentBrush;
@@ -1518,6 +1674,7 @@ public partial class MainWindow : Window
 
         if (mic is { IsVirtualCable: false })
         {
+            _settings.PreferredInputDeviceId = mic.Id;
             _settings.LastRealMicDeviceId = mic.Id;
             PreferredMicUpdated?.Invoke(mic.Id);
             if (_settings.AutoSwitchWindowsMic)
@@ -1662,18 +1819,32 @@ public partial class MainWindow : Window
 
     private void StartBlockedEnrollmentBtn_Click(object sender, RoutedEventArgs e)
     {
+        BeginBlockedModalEnrollment(appendSlot: false);
+    }
+
+    private void AddBlockedEnrollmentBtn_Click(object sender, RoutedEventArgs e)
+    {
+        BeginBlockedModalEnrollment(appendSlot: true);
+    }
+
+    private void BeginBlockedModalEnrollment(bool appendSlot)
+    {
         _modalEnrollRole = EnrollmentRole.BlockedMute;
-        EnrollModalTitle.Text = "Enroll Blocked Voice (6–15s)";
-        EnrollModalInstruction.Text = "Stay quiet at your PC while the other person sits at their desk and talks + calls out loudly:";
+        EnrollModalTitle.Text = appendSlot
+            ? $"Add Voice / Tone #{Math.Min(CamPlusPlusEncoder.MaxBlockedVoiceSlots, _blockedEmbedding.VoiceSlotCount + 1)} (6–15s)"
+            : "Enroll Blocked Voice (6–15s)";
+        EnrollModalInstruction.Text = appendSlot
+            ? "Stay quiet while another person (or a louder callout tone) speaks from across the room:"
+            : "Stay quiet at your PC while the other person sits at their desk and talks + calls out loudly:";
         EnrollSamplePassage.Text = BlockedReadAloudPrompts[_blockedPromptIndex % BlockedReadAloudPrompts.Length];
-        EnrollProgressStatus.Text = "Capturing room-distance negative voiceprint...";
-        EnrollProgressStatus.Foreground = new SolidColorBrush(AppleRed);
-        EnrollProgressBar.Foreground = new SolidColorBrush(AppleRed);
+        EnrollProgressStatus.Text = "Stay quiet while other speaker talks...";
+        EnrollProgressStatus.Foreground = BrushRed;
+        EnrollProgressBar.Foreground = BrushRed;
         EnrollProgressBar.Value = 0;
         EnrollPercentLabel.Text = "0.0s / 15s";
         FinishEnrollEarlyBtn.IsEnabled = false;
         EnrollmentModal.Visibility = Visibility.Visible;
-        _audioEngine.Processor.StartVoiceEnrollmentRecording(EnrollmentRole.BlockedMute, 15f);
+        _audioEngine.Processor.StartVoiceEnrollmentRecording(EnrollmentRole.BlockedMute, 15f, appendBlockedSlot: appendSlot);
     }
 
     private void ShuffleModalPromptBtn_Click(object sender, RoutedEventArgs e)
@@ -1748,6 +1919,19 @@ public partial class MainWindow : Window
                     WizFinishBlockedEarlyBtn.IsEnabled = false;
                     WizBlockedDoneText.Text = "Blocked Voice armed (-∞ dB single-talk mute ready).";
                     WizBlockedDoneBanner.Visibility = Visibility.Visible;
+                }
+            }
+
+            if (_targetEmbedding.IsEnrolled && (role == EnrollmentRole.BlockedMute || _blockedEmbedding.IsEnrolled))
+            {
+                var (calOk, recTarget, recBlocked, _) = _audioEngine.Processor.ComputeRecommendedThresholds();
+                if (calOk)
+                {
+                    _settings.TargetVoiceSensitivity = recTarget;
+                    _settings.BlockedVoiceThreshold = recBlocked;
+                    _audioEngine.Processor.UpdateSettings(_settings);
+                    SyncUiFromSettings();
+                    SaveSettingsOnly();
                 }
             }
 
@@ -2229,6 +2413,72 @@ public partial class MainWindow : Window
     {
         RestoreRealMicInWindowsSafe();
         VbInstallStatusText.Text = "Physical microphone restored as Windows Default & Comms Mic (crash journal cleared).";
+    }
+
+    private void AutoTuneThresholdsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var (calOk, recTarget, recBlocked, maxCross) = _audioEngine.Processor.ComputeRecommendedThresholds();
+        if (!calOk)
+        {
+            ShowDarkDialog(
+                "Auto-Tune Calibration",
+                "Please enroll 'My Voice' on the Home screen first so PipeDown can calculate optimal voice thresholds.",
+                "OK");
+            return;
+        }
+
+        _settings.TargetVoiceSensitivity = recTarget;
+        _settings.BlockedVoiceThreshold = recBlocked;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SyncUiFromSettings();
+        SaveSettingsOnly();
+
+        string crossInfo = _blockedEmbedding.IsEnrolled
+            ? $" (measured cross-voice similarity {maxCross * 100:F0}% across {_blockedEmbedding.VoiceSlotCount} blocked slot(s))"
+            : "";
+        ShowDarkDialog(
+            "Thresholds Auto-Tuned",
+            $"Set My Voice Sensitivity to {recTarget * 100:F0}% and Blocked Voice Threshold to {recBlocked * 100:F0}%{crossInfo}.",
+            "OK");
+    }
+
+    private void ExportProfileBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SaveSettingsOnly();
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Export PipeDown Voice Profile Backup",
+            Filter = "PipeDown Backup (*.pipedown)|*.pipedown",
+            DefaultExt = ".pipedown",
+            FileName = $"PipeDown_Backup_{DateTime.Now:yyyyMMdd}.pipedown"
+        };
+
+        if (dlg.ShowDialog(this) == true)
+        {
+            var (ok, msg) = AppStorage.ExportProfileBackup(dlg.FileName);
+            ShowDarkDialog(ok ? "Backup Exported" : "Export Failed", msg, "OK");
+        }
+    }
+
+    private void ImportProfileBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Import PipeDown Voice Profile Backup",
+            Filter = "PipeDown Backup (*.pipedown)|*.pipedown|All Files (*.*)|*.*",
+            DefaultExt = ".pipedown"
+        };
+
+        if (dlg.ShowDialog(this) == true)
+        {
+            var (ok, msg) = AppStorage.ImportProfileBackup(dlg.FileName);
+            if (ok)
+            {
+                LoadSavedConfiguration();
+                PopulateDevicesAndStartEngine();
+            }
+            ShowDarkDialog(ok ? "Backup Restored" : "Import Failed", msg, "OK");
+        }
     }
 
     private void OpenWinSoundBtn_Click(object sender, RoutedEventArgs e) => VbCableInstaller.OpenWindowsSoundSettings();
