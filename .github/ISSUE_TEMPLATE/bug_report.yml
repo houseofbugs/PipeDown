@@ -1,0 +1,70 @@
+name: Bug Report
+description: Report a crash, audio artifact, device routing issue, or UI bug in PipeDown
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in PipeDown! Please share as much detail as possible so we can reproduce it cleanly.
+  - type: input
+    id: pipedown-version
+    attributes:
+      label: PipeDown Version
+      description: Version shown in Settings -> System or the release tag you downloaded
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: windows-version
+    attributes:
+      label: Windows Version
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+    validations:
+      required: true
+  - type: input
+    id: gpu-cpu
+    attributes:
+      label: GPU & Execution Mode
+      description: Your GPU model (or Integrated/CPU) and whether DirectML or CPU fallback was selected
+      placeholder: "e.g., NVIDIA RTX 4070 (DirectML)"
+    validations:
+      required: true
+  - type: input
+    id: microphone
+    attributes:
+      label: Microphone & Headset
+      description: Physical microphone / wireless headset used
+      placeholder: "e.g., Shure MV7 USB / Logitech G Pro X"
+    validations:
+      required: true
+  - type: dropdown
+    id: preset
+    attributes:
+      label: Isolation Preset
+      options:
+        - Selective Hearing (Default)
+        - Polite Nod
+        - Full Muzzle
+        - Bypassed
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and exact steps to reproduce it
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected PipeDown to do instead
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-flight Checks
+      options:
+        - label: I tested with Discord Krisp / built-in noise suppression turned OFF
+        - label: I checked existing open issues before submitting

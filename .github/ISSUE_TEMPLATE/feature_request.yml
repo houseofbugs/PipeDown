@@ -1,0 +1,24 @@
+name: Feature Request
+description: Suggest an enhancement or improvement for PipeDown
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the workflow, audio setup, or UX gap this improvement addresses
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you like PipeDown to behave?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or extra context
+      description: Any optional context, Discord/OBS workflow details, or workarounds

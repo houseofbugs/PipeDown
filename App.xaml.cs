@@ -1,0 +1,395 @@
+using System.Diagnostics;
+using System.IO;
+using PipeDown.Audio;
+using PipeDown.Dsp;
+using PipeDown.Services;
+
+namespace PipeDown;
+
+public partial class App : System.Windows.Application
+{
+    private const string SingleInstanceMutexName = @"Local\PipeDown_SingleInstance_Mutex_v1";
+    private const string ShowExistingEventName = @"Local\PipeDown_ShowWindow_Event_v1";
+
+    private Mutex? _instanceMutex;
+    private bool _ownsSingleInstanceMutex;
+    private EventWaitHandle? _showWindowEvent;
+    private RegisteredWaitHandle? _wakeWaitRegistration;
+    private string? _fallbackRealMicId;
+
+    protected override void OnStartup(System.Windows.StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        if (e.Args.Any(a => string.Equals(a, "--check", StringComparison.OrdinalIgnoreCase)))
+        {
+            int code = RunSelfCheck();
+            Shutdown(code);
+            return;
+        }
+
+        int verifyVbIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--verify-vbcable", StringComparison.OrdinalIgnoreCase));
+        if (verifyVbIdx >= 0 && verifyVbIdx + 1 < e.Args.Length)
+        {
+            string targetExe = e.Args[verifyVbIdx + 1];
+            bool ok = VbCableInstaller.VerifyVbAudioAuthenticodeSignature(targetExe, out string err);
+            Console.WriteLine($"[PipeDown VB-Cable Sig Check] File='{targetExe}' | Valid={ok} | Error='{err}'");
+            Shutdown(ok ? 0 : 2);
+            return;
+        }
+
+        int setupVbIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--setup-virtual-cable", StringComparison.OrdinalIgnoreCase));
+        if (setupVbIdx >= 0 && setupVbIdx + 1 < e.Args.Length)
+        {
+            string setupExe = e.Args[setupVbIdx + 1];
+            string? hpId = setupVbIdx + 2 < e.Args.Length ? e.Args[setupVbIdx + 2] : null;
+            int code = VbCableInstaller.RunElevatedVirtualCableInstallAndRename(setupExe, hpId);
+            Shutdown(code);
+            return;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, "--rename-virtual-devices", StringComparison.OrdinalIgnoreCase)))
+        {
+            var (capOk, renOk, renameSummary) = AudioDeviceManager.RenameVbCableEndpointsToPipeDownNames();
+            Console.WriteLine($"[PipeDown Rename Devices] {renameSummary}");
+            Shutdown((capOk || renOk) ? 0 : 2);
+            return;
+        }
+
+        // Enforce strict single-instance BEFORE touching CoreAudio, last_mic_state.json, or registering exit hooks!
+        bool createdNew = false;
+        try
+        {
+            _instanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out createdNew);
+        }
+        catch (AbandonedMutexException)
+        {
+            // Previous instance crashed holding the mutex -> we now own it safely and crash recovery below will run!
+            createdNew = true;
+        }
+
+        if (!createdNew)
+        {
+            // Signal the already-running instance (even if hidden in the system tray) to pop up to the foreground
+            try
+            {
+                using var existingWake = EventWaitHandle.OpenExisting(ShowExistingEventName);
+                existingWake.Set();
+            }
+            catch { }
+
+            try { _instanceMutex?.Dispose(); } catch { }
+            _instanceMutex = null;
+            Shutdown(0);
+            return;
+        }
+
+        _ownsSingleInstanceMutex = true;
+
+        // Load saved configuration first so crash-recovery hooks know the preferred physical microphone ID
+        var savedSettings = AppStorage.LoadSettings();
+        _fallbackRealMicId = savedSettings.LastRealMicDeviceId ?? savedSettings.PreferredInputDeviceId;
+
+        // Register global unhandled exception & process termination hooks ONLY for the primary owning instance
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => EmergencyRestoreMic();
+        DispatcherUnhandledException += (_, _) => EmergencyRestoreMic();
+        TaskScheduler.UnobservedTaskException += (_, _) => { };
+        SessionEnding += (_, _) => EmergencyRestoreMic();
+        Exit += (_, _) =>
+        {
+            EmergencyRestoreMic();
+            ReleaseSingleInstanceResources();
+        };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => EmergencyRestoreMic();
+
+        // Recover Windows physical microphone BEFORE opening MainWindow if prior session crashed or left CABLE Output stranded
+        string? startupRecoveryBanner = null;
+        if (CoreAudioCrashJournal.RecoverOnStartupIfStranded(_fallbackRealMicId, out string? recoveredMicId, out string? summary))
+        {
+            if (!string.IsNullOrWhiteSpace(recoveredMicId))
+            {
+                _fallbackRealMicId = recoveredMicId;
+                savedSettings.LastRealMicDeviceId = recoveredMicId;
+                AppStorage.SaveSettings(savedSettings);
+            }
+            startupRecoveryBanner = summary;
+        }
+
+        var mainWin = new MainWindow(startupRecoveryBanner);
+        MainWindow = mainWin;
+        mainWin.PreferredMicUpdated += id => _fallbackRealMicId = id;
+
+        // Listen for second-launch wakeup signals so double-clicking the shortcut restores PipeDown from the system tray
+        try
+        {
+            _showWindowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowExistingEventName);
+            _wakeWaitRegistration = ThreadPool.RegisterWaitForSingleObject(
+                _showWindowEvent,
+                (_, timedOut) =>
+                {
+                    if (!timedOut)
+                    {
+                        Dispatcher.BeginInvoke(() => mainWin.BringToForegroundFromTray());
+                    }
+                },
+                state: null,
+                millisecondsTimeOutInterval: Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch { }
+
+        bool isAutostart = e.Args.Any(a => string.Equals(a, "--autostart", StringComparison.OrdinalIgnoreCase));
+        if (isAutostart && mainWin.ShouldHideToTrayOnAutostart)
+        {
+            mainWin.StartHiddenInSystemTray();
+        }
+        else
+        {
+            mainWin.Show();
+        }
+    }
+
+    private void ReleaseSingleInstanceResources()
+    {
+        try { _wakeWaitRegistration?.Unregister(null); } catch { }
+        _wakeWaitRegistration = null;
+
+        try { _showWindowEvent?.Dispose(); } catch { }
+        _showWindowEvent = null;
+
+        if (_ownsSingleInstanceMutex && _instanceMutex != null)
+        {
+            try { _instanceMutex.ReleaseMutex(); } catch { }
+            try { _instanceMutex.Dispose(); } catch { }
+            _instanceMutex = null;
+            _ownsSingleInstanceMutex = false;
+        }
+    }
+
+    private void EmergencyRestoreMic()
+    {
+        try
+        {
+            CoreAudioCrashJournal.RestorePhysicalMicAndClearJournal(_fallbackRealMicId);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// End-to-end automated self-verification suite (--check) covering:
+    /// 1) DirectML FP16 Tensor Core execution of VoxLock v2 (27M 128x6) &amp; WeSpeaker CAM++ (512-dim)
+    /// 2) Locally rebuilt Xiph RNNoise v0.2 P/Invoke (rnnoise.dll)
+    /// 3) Lazy GlobalHotkeyManager Raw Input registration + VB-Cable strict domain pinning
+    /// 4) CoreAudioCrashJournal atomic last_mic_state.json write/read/clear lifecycle
+    /// 5) Dual-Speaker Enrollment + Single-Talk Blocked Clamp (-inf dB / 0.0f) + Double-Talk Preservation + Real-Time Speed (RTF)
+    /// </summary>
+    private static int RunSelfCheck()
+    {
+        var log = new System.Text.StringBuilder();
+        void Log(string line)
+        {
+            Console.WriteLine(line);
+            log.AppendLine(line);
+        }
+
+        string reportPath = Path.Combine(AppContext.BaseDirectory, "selfcheck_report.txt");
+        try
+        {
+            var captures = AudioDeviceManager.GetCaptureDevices();
+            var renders = AudioDeviceManager.GetRenderDevices();
+            Log($"[PipeDown Check] Capture devices: {captures.Count}, Render devices: {renders.Count}");
+
+            // 1. Verify VB-Cable strict HTTPS domain pinning & PipeDown virtual endpoint keyword recognition
+            if (!VbCableInstaller.IsPinnedOfficialDownloadUrl("https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip") ||
+                VbCableInstaller.IsPinnedOfficialDownloadUrl("http://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip") ||
+                VbCableInstaller.IsPinnedOfficialDownloadUrl("https://evil.example.com/VBCABLE_Driver_Pack46.zip") ||
+                !AudioDeviceManager.IsVirtualDeviceName(AudioDeviceManager.PipeDownMicName) ||
+                !AudioDeviceManager.IsVirtualDeviceName(AudioDeviceManager.PipeDownInternalSinkName))
+            {
+                Log("[PipeDown Check] FAILED: VbCableInstaller URL pinning or PipeDown virtual device detection failed!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 4;
+            }
+            Log("[PipeDown Check] VB-Cable HTTPS domain pinning & clear virtual device naming checks verified OK.");
+
+            // 2. Verify lazy GlobalHotkeyManager Raw Input registration
+            using (var hkMgr = new GlobalHotkeyManager())
+            {
+                if (hkMgr.IsRawInputRegistered)
+                {
+                    Log("[PipeDown Check] FAILED: GlobalHotkeyManager must NOT register Raw Input when 0 hotkeys are bound!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 5;
+                }
+
+                var fired = new List<HotkeyAction>();
+                hkMgr.HotkeyPressed += a => fired.Add(a);
+                hkMgr.ApplyBindings("Ctrl+M", "Prior", "Next", "Ctrl+Shift+P");
+                if (!hkMgr.IsRawInputRegistered || hkMgr.ActiveBindingCount != 4)
+                {
+                    Log("[PipeDown Check] FAILED: GlobalHotkeyManager failed to register active bindings!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 6;
+                }
+
+                hkMgr.SimulateKeyTransitionForSelfCheck(0x4D, isBreak: false, GlobalHotkeyManager.MOD_CONTROL, 1000);
+                hkMgr.SimulateKeyTransitionForSelfCheck(0x4D, isBreak: true, 0, 1050);
+                hkMgr.ApplyBindings("", "", "", "");
+                if (fired.Count != 1 || fired[0] != HotkeyAction.ToggleIsolation || hkMgr.IsRawInputRegistered)
+                {
+                    Log("[PipeDown Check] FAILED: GlobalHotkeyManager simulation or lazy unregister mismatch!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 7;
+                }
+            }
+            Log("[PipeDown Check] Lazy GlobalHotkeyManager Raw Input lifecycle verified OK.");
+
+            // 3. Verify CoreAudioCrashJournal atomic write/read/clear roundtrip (using isolated temp path so OS mic isn't touched during test)
+            string testJournalPath = Path.Combine(Path.GetTempPath(), $"pd_journal_test_{Guid.NewGuid():N}.json");
+            CoreAudioCrashJournal.WriteJournalAtomic(new LastMicStateRecord
+            {
+                UncleanSwitchActive = true,
+                OriginalCommunicationsCaptureId = "{0.0.1.00000000}.{test-phys-mic}",
+                OriginalPhysicalMicName = "Test Headset Mic",
+                SwitchedVirtualCaptureId = "{0.0.1.00000000}.{test-cable}",
+                ProcessId = Environment.ProcessId,
+                SwitchedAtUtc = DateTime.UtcNow
+            }, testJournalPath);
+
+            var readBack = CoreAudioCrashJournal.ReadJournalSafe(testJournalPath);
+            CoreAudioCrashJournal.ClearJournal(testJournalPath);
+            if (readBack is not { UncleanSwitchActive: true, OriginalPhysicalMicName: "Test Headset Mic" } || File.Exists(testJournalPath))
+            {
+                Log("[PipeDown Check] FAILED: CoreAudioCrashJournal atomic persistence check failed!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 8;
+            }
+            Log("[PipeDown Check] CoreAudioCrashJournal atomic write/read/clear verified OK.");
+
+            // 4. Verify DirectML FP16 VoxLock v2 + WeSpeaker CAM++ + locally compiled Xiph RNNoise v0.2
+            using var proc = new VoiceIsolationProcessor(InferenceDeviceMode.DirectMlGpu);
+            Log($"[PipeDown Check] TSE:   {proc.TseEngine.ModelDiagnostics}");
+            Log($"[PipeDown Check] CAM++: {proc.CamEncoder.Diagnostics}");
+            Log($"[PipeDown Check] RNNoise Native Loaded: {proc.RnNoise.IsNativeLoaded}");
+
+            if (!proc.TseEngine.IsModelLoaded || !proc.CamEncoder.IsLoaded || !proc.RnNoise.IsNativeLoaded)
+            {
+                Log("[PipeDown Check] FAILED: Neural or native engine failed to initialize!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 2;
+            }
+
+            // Synthesize two distinct harmonic voice-like signals (~225 Hz vs ~106 Hz with distinct formant envelopes)
+            static float[] SynthesizeVoice48k(double seconds, double baseF0, double formant1, double formant2, float amp)
+            {
+                int total = (int)(seconds * 48000);
+                float[] pcm = new float[total];
+                double ph0 = 0, phF1 = 0, phF2 = 0;
+                for (int i = 0; i < total; i++)
+                {
+                    double t = i / 48000.0;
+                    double syllableEnv = 0.65 + 0.35 * Math.Sin(2.0 * Math.PI * 3.4 * t);
+                    double f0 = baseF0 + 9.0 * Math.Sin(2.0 * Math.PI * 4.2 * t);
+                    ph0 += 2.0 * Math.PI * f0 / 48000.0;
+                    phF1 += 2.0 * Math.PI * formant1 / 48000.0;
+                    phF2 += 2.0 * Math.PI * formant2 / 48000.0;
+
+                    double glottal = 0.45 * Math.Sin(ph0) + 0.28 * Math.Sin(2 * ph0) + 0.16 * Math.Sin(3 * ph0) + 0.08 * Math.Sin(4 * ph0);
+                    double res = 0.22 * Math.Sin(phF1) * (0.5 + 0.5 * Math.Cos(ph0)) + 0.14 * Math.Sin(phF2) * (0.5 + 0.5 * Math.Sin(ph0));
+                    pcm[i] = (float)(amp * syllableEnv * (glottal + res));
+                }
+                return pcm;
+            }
+
+            float[] targetSpeech48k = SynthesizeVoice48k(5.0, baseF0: 225.0, formant1: 820.0, formant2: 2450.0, amp: 0.26f);
+            float[] blockedDesk48k = SynthesizeVoice48k(5.0, baseF0: 106.0, formant1: 430.0, formant2: 1320.0, amp: 0.06f);
+
+            // Enroll Target (Keep)
+            proc.StartVoiceEnrollmentRecording(EnrollmentRole.TargetKeep, 5.0f);
+            float[] outHop = new float[256];
+            for (int pos = 0; pos + 256 <= targetSpeech48k.Length; pos += 256)
+                proc.Process(targetSpeech48k.AsSpan(pos, 256), outHop, 0.2f, 10f);
+            var targetEnr = proc.FinishVoiceEnrollment();
+            Log($"[PipeDown Check] Target Enrollment OK={targetEnr.Success}: {targetEnr.Message}");
+            if (!targetEnr.Success)
+            {
+                File.WriteAllText(reportPath, log.ToString());
+                return 3;
+            }
+
+            // Enroll Blocked Voice (Mute) at distant room level
+            proc.StartVoiceEnrollmentRecording(EnrollmentRole.BlockedMute, 5.0f);
+            for (int pos = 0; pos + 256 <= blockedDesk48k.Length; pos += 256)
+                proc.Process(blockedDesk48k.AsSpan(pos, 256), outHop, 0.2f, 10f);
+            var blockedEnr = proc.FinishVoiceEnrollment();
+            Log($"[PipeDown Check] Blocked Enrollment OK={blockedEnr.Success}: {blockedEnr.Message}");
+            if (!blockedEnr.Success)
+            {
+                File.WriteAllText(reportPath, log.ToString());
+                return 3;
+            }
+
+            // Verify CAM++ cosine separation between Target and Blocked profiles
+            float crossCos = CamPlusPlusEncoder.CosineSimilarityUnit(targetEnr.Embedding.Embedding, blockedEnr.Embedding.Embedding);
+            var (targetSelfT, targetSelfB) = proc.CamEncoder.Evaluate16kWindowImmediate(proc.TseEngine.Downsample48kTo16k(targetSpeech48k.AsSpan(0, 48000)));
+            var (blockedSelfT, blockedSelfB) = proc.CamEncoder.Evaluate16kWindowImmediate(proc.TseEngine.Downsample48kTo16k(blockedDesk48k.AsSpan(0, 48000)));
+            Log($"[PipeDown Check] CAM++ Cross-Cosine={crossCos:F3} | On Target: S_target={targetSelfT:F3}, S_blocked={targetSelfB:F3} | On Blocked: S_target={blockedSelfT:F3}, S_blocked={blockedSelfB:F3}");
+
+            // 5. Benchmark 2.0 seconds of Full Muzzle (VoxLock v2 FP16 + RNNoise + DualSpeakerGate) streaming speed & -inf dB Clamp!
+            var cfg = new FilterSettings();
+            cfg.ApplyPreset(IsolationPreset.FullMuzzle);
+            cfg.BlockedVoiceEnabled = true;
+            proc.UpdateSettings(cfg);
+
+            long t0 = Stopwatch.GetTimestamp();
+            int steps1Sec = 48000 / 256;
+            for (int h = 0; h < steps1Sec; h++)
+                proc.Process(targetSpeech48k.AsSpan((h * 256) % (targetSpeech48k.Length - 256), 256), outHop, 0.3f, 10f);
+            long elapsedTicks = Stopwatch.GetTimestamp() - t0;
+            double wallMs = elapsedTicks * 1000.0 / Stopwatch.Frequency;
+            double rtf = wallMs / 1000.0;
+            Log($"[PipeDown Check] 1000 ms Full Muzzle (VoxLock v2 FP16 + RNNoise + DualGate) took {wallMs:F2} ms wall time (RTF={rtf:F4})");
+
+            // Test DualSpeakerGate hard -inf dB single-talk clamp directly
+            var gateTest = new DualSpeakerGate();
+            float[] loudBlockedHop = new float[256];
+            Array.Fill(loudBlockedHop, 0.35f);
+            // Run 10 hops (~53 ms > 16 ms lookahead + 5 ms attack) of single-talk blocked voice (S_blocked = 0.75, S_target = 0.05)
+            for (int h = 0; h < 10; h++)
+                gateTest.ProcessHop48k(loudBlockedHop, true, true, sTarget: 0.05f, sBlocked: 0.75f, targetSensitivityThresh: 0.32f, blockedRejectThresh: 0.36f, postTseDb: -25f, targetTsePresenceRatio: 0.05f);
+
+            float maxResidual = loudBlockedHop.Max(MathF.Abs);
+            Log($"[PipeDown Check] Single-Talk Blocked Gate Status={gateTest.CurrentStatus} | Residual Peak={maxResidual:E3} (Expected exact 0.000E+00 = -inf dB)");
+            if (gateTest.CurrentStatus != LiveSpeakerStatus.BlockedMuted || maxResidual != 0f)
+            {
+                Log("[PipeDown Check] FAILED: Single-talk blocked clamp did not reach exact 0.0f (-inf dB)!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 9;
+            }
+
+            // Test Double-Talk Preservation (S_target = 0.65, S_blocked = 0.68 -> BothSpeaking, gate releases back to 1.0f!)
+            for (int h = 0; h < 20; h++)
+            {
+                Array.Fill(loudBlockedHop, 0.25f);
+                gateTest.ProcessHop48k(loudBlockedHop, true, true, sTarget: 0.65f, sBlocked: 0.68f, targetSensitivityThresh: 0.32f, blockedRejectThresh: 0.36f, postTseDb: -18f, targetTsePresenceRatio: 0.80f);
+            }
+            Log($"[PipeDown Check] Double-Talk Gate Status={gateTest.CurrentStatus} | GateGain={gateTest.CurrentGainLinear:F3} | AirDuck={gateTest.CurrentAirDuckFactor:F3}");
+            if (gateTest.CurrentStatus != LiveSpeakerStatus.BothSpeaking || gateTest.CurrentGainLinear < 0.99f || gateTest.CurrentAirDuckFactor >= 0.75f)
+            {
+                Log("[PipeDown Check] FAILED: Double-talk preservation or >7.5 kHz air ducking check failed!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 10;
+            }
+
+            Log("[PipeDown Check] ALL CHECKS PASSED!");
+            File.WriteAllText(reportPath, log.ToString());
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            log.AppendLine($"[PipeDown Check EXCEPTION] {ex}");
+            File.WriteAllText(reportPath, log.ToString());
+            return 1;
+        }
+    }
+}

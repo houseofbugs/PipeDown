@@ -1,0 +1,9 @@
+bin/
+obj/
+dist/
+InstallerStage/
+Installer/payload.zip
+Installer/*.exe
+selfcheck_report.txt
+AppData/
+Drivers/

@@ -1,0 +1,2042 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using PipeDown.Audio;
+using PipeDown.Dsp;
+using PipeDown.Services;
+using Forms = System.Windows.Forms;
+
+namespace PipeDown;
+
+public partial class MainWindow : Window
+{
+    private const int VisualizerBarCount = 17;
+
+    private static readonly System.Windows.Media.Color AppleGreen = System.Windows.Media.Color.FromRgb(48, 209, 88);
+    private static readonly System.Windows.Media.Color AppleBlue = System.Windows.Media.Color.FromRgb(10, 132, 255);
+    private static readonly System.Windows.Media.Color AppleRed = System.Windows.Media.Color.FromRgb(255, 69, 58);
+    private static readonly System.Windows.Media.Color AppleAmber = System.Windows.Media.Color.FromRgb(255, 159, 10);
+    private static readonly System.Windows.Media.Color AppleMuted = System.Windows.Media.Color.FromRgb(142, 142, 147);
+    private static readonly System.Windows.Media.Color AppleSubtleGray = System.Windows.Media.Color.FromRgb(99, 99, 102);
+    private static readonly System.Windows.Media.Color AppleIdleBar = System.Windows.Media.Color.FromRgb(58, 58, 60);
+
+    private readonly AudioEngine _audioEngine = new();
+    private readonly DispatcherTimer _uiTimer;
+
+    private FilterSettings _settings = new();
+    private NeuralVoiceEnrollment _targetTseEnrollment = new();
+    private SpeakerEmbeddingProfile _targetEmbedding = new();
+    private SpeakerEmbeddingProfile _blockedEmbedding = new();
+
+    private List<AudioDeviceInfo> _captureDevices = [];
+    private List<AudioDeviceInfo> _renderDevices = [];
+    private AudioDeviceInfo? _defaultHeadphones;
+
+    private Forms.NotifyIcon? _trayIcon;
+    private Forms.ToolStripMenuItem? _trayOpenItem;
+    private Forms.ToolStripMenuItem? _trayToggleItem;
+    private Forms.ToolStripMenuItem? _trayExitItem;
+    private System.Drawing.Icon? _iconActive;
+    private System.Drawing.Icon? _iconBypassed;
+
+    private bool _forceExit;
+    private bool _suppressUiEvents;
+    private bool _isInstallingVbCable;
+    private Action? _darkDialogPrimaryAction;
+    private readonly string? _startupRecoveryMessage;
+
+    private readonly GlobalHotkeyManager _hotkeyManager = new();
+    private OsdOverlayWindow? _osdWindow;
+    private HotkeyAction? _recordingHotkeyTarget;
+    private long _lastTopologyRefreshTick;
+
+    private readonly List<Border> _vizBars = new(VisualizerBarCount);
+    private readonly double[] _vizHeights = new double[VisualizerBarCount];
+    private double _vizPhase;
+
+    private int _wizardStep = 1;
+    private int _targetPromptIndex;
+    private int _blockedPromptIndex;
+    private EnrollmentRole _modalEnrollRole = EnrollmentRole.TargetKeep;
+
+    private static readonly string[] TargetReadAloudPrompts =
+    [
+        "“Hey everyone, just doing a quick sound check before we hop into the match. Let me know if my voice is coming through crisp and clear — rotating over to the objective now and holding position until the next call.”",
+        "“Yesterday afternoon I walked down to the coffee shop around the corner, picked up an iced latte, and talked on the phone the entire way back. My microphone should pick up every word clearly without grabbing noise from across the room.”",
+        "“Testing one, two, three — quick vocal calibration for PipeDown. Whether I'm speaking softly or making fast callouts in the middle of a noisy fight, this tone and cadence should stay locked right onto my voice.”"
+    ];
+
+    private static readonly string[] BlockedReadAloudPrompts =
+    [
+        "“Yo, two pushing left staircase right now! One-shot on roof, watch out behind you — reloading, throw smokes on site, nice clutch let's go!”",
+        "“Hey, did you see that play? Wait a second, let me grab my headset and hop in Discord with you guys — give me thirty seconds and I'm loading into the lobby right now!”",
+        "“Watch out, there's another squad rotating from behind the building! Push up together on my mark — three, two, one, go, nice shot!”"
+    ];
+
+    public event Action<string?>? PreferredMicUpdated;
+
+    public MainWindow(string? startupRecoveryMessage = null)
+    {
+        _startupRecoveryMessage = startupRecoveryMessage;
+        InitializeComponent();
+        InitializeVoiceVisualizer();
+
+        double workW = SystemParameters.WorkArea.Width;
+        double workH = SystemParameters.WorkArea.Height;
+        if (workW < 560 || workH < 720)
+        {
+            MinWidth = Math.Min(480, Math.Max(420, workW - 16));
+            MinHeight = Math.Min(640, Math.Max(540, workH - 16));
+            Width = Math.Min(520, workW - 12);
+            Height = Math.Min(690, workH - 12);
+        }
+
+        try { Icon = TrayIconBuilder.CreateWindowIcon(); } catch { }
+
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0, 0);
+        SystemVersionFooterText.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Crash Journal Active";
+
+        _suppressUiEvents = true;
+        SettingsProviderCombo.ItemsSource = new[]
+        {
+            "NVIDIA RTX / DirectML GPU (FP16 Tensor Cores)",
+            "CPU Only (Multi-Core AVX2)"
+        };
+        _suppressUiEvents = false;
+
+        LoadSavedConfiguration();
+        SetupSystemTray();
+        PopulateDevicesAndStartEngine();
+
+        _audioEngine.DeviceTopologyChanged += OnHardwareTopologyChanged;
+        _hotkeyManager.HotkeyPressed += OnGlobalHotkeyPressed;
+        ApplyConfiguredHotkeys();
+
+        _uiTimer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(33)
+        };
+        _uiTimer.Tick += UiTimer_Tick;
+        _uiTimer.Start();
+    }
+
+    private void InitializeVoiceVisualizer()
+    {
+        VisualizerPanel.Children.Clear();
+        _vizBars.Clear();
+        for (int i = 0; i < VisualizerBarCount; i++)
+        {
+            _vizHeights[i] = 6.0;
+            var bar = new Border
+            {
+                Width = 4,
+                Height = 6,
+                CornerRadius = new CornerRadius(2),
+                Margin = new Thickness(3, 0, 3, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new SolidColorBrush(AppleIdleBar)
+            };
+            _vizBars.Add(bar);
+            VisualizerPanel.Children.Add(bar);
+        }
+    }
+
+    private void UpdateVoiceVisualizer(in RealtimeTelemetry tel)
+    {
+        _vizPhase += 0.28;
+        int centerIdx = (VisualizerBarCount - 1) / 2;
+        double inLevel = Math.Clamp((tel.InputDb + 62.0) / 52.0, 0.0, 1.0);
+        double outLevel = tel.OutputDb <= -68f ? 0.0 : Math.Clamp((tel.OutputDb + 62.0) / 52.0, 0.0, 1.0);
+
+        System.Windows.Media.Color barColor;
+        double drive;
+
+        if (!_settings.FilterEnabled)
+        {
+            barColor = AppleSubtleGray;
+            drive = inLevel * 0.7;
+        }
+        else if (_audioEngine.IsMicDisconnectedWaiting)
+        {
+            barColor = AppleAmber;
+            drive = 0.12;
+        }
+        else
+        {
+            switch (tel.SpeakerStatus)
+            {
+                case LiveSpeakerStatus.TargetSpeaking:
+                    barColor = AppleGreen;
+                    drive = Math.Max(0.18, Math.Max(outLevel, inLevel * 0.85));
+                    break;
+                case LiveSpeakerStatus.BothSpeaking:
+                    barColor = AppleBlue;
+                    drive = Math.Max(0.22, Math.Max(outLevel, inLevel));
+                    break;
+                case LiveSpeakerStatus.BlockedMuted:
+                    barColor = AppleRed;
+                    drive = 0.14 + inLevel * 0.16;
+                    break;
+                default:
+                    barColor = AppleIdleBar;
+                    drive = 0.04 + inLevel * 0.12;
+                    break;
+            }
+        }
+
+        var brush = new SolidColorBrush(barColor);
+        brush.Freeze();
+
+        for (int i = 0; i < _vizBars.Count; i++)
+        {
+            double dist = Math.Abs(i - centerIdx) / (double)centerIdx;
+            double envelope = Math.Max(0.18, 1.0 - dist * 0.78);
+            double wave = 0.62 + 0.38 * Math.Sin(_vizPhase + i * 0.68);
+            double targetH = 5.0 + drive * 48.0 * envelope * wave;
+            targetH = Math.Clamp(targetH, 5.0, 54.0);
+
+            _vizHeights[i] = _vizHeights[i] * 0.62 + targetH * 0.38;
+            _vizBars[i].Height = _vizHeights[i];
+            _vizBars[i].Background = brush;
+        }
+    }
+
+    private void LoadSavedConfiguration()
+    {
+        _settings = AppStorage.LoadSettings();
+        _targetTseEnrollment = AppStorage.LoadTargetTseEnrollment();
+        _targetEmbedding = AppStorage.LoadTargetEmbedding();
+        _blockedEmbedding = AppStorage.LoadBlockedEmbedding();
+
+        if (_settings.ActivePreset != IsolationPreset.Custom)
+        {
+            _settings.ApplyPreset(_settings.ActivePreset);
+        }
+
+        if (_settings.DeviceMode != InferenceDeviceMode.DirectMlGpu)
+        {
+            _audioEngine.Processor.SwitchInferenceDevice(_settings.DeviceMode);
+        }
+
+        _audioEngine.Processor.LoadSavedProfiles(_targetTseEnrollment, _targetEmbedding, _blockedEmbedding);
+        _audioEngine.Processor.UpdateSettings(_settings);
+
+        SyncUiFromSettings();
+        RefreshEnrollmentSummaries();
+    }
+
+    public bool ShouldHideToTrayOnAutostart => _settings.MinimizeToTrayOnClose;
+
+    public void StartHiddenInSystemTray()
+    {
+        _uiTimer.Stop();
+        Hide();
+    }
+
+    private void SaveSettingsOnly()
+    {
+        AppStorage.SaveSettings(_settings);
+    }
+
+    private void OnHardwareTopologyChanged()
+    {
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastTopologyRefreshTick) < 400)
+            return;
+        Interlocked.Exchange(ref _lastTopologyRefreshTick, now);
+
+        Dispatcher.BeginInvoke(RefreshDeviceDropdownsNonDestructive);
+    }
+
+    private void RefreshDeviceDropdownsNonDestructive()
+    {
+        _suppressUiEvents = true;
+        try
+        {
+            _captureDevices = AudioDeviceManager.GetCaptureDevices();
+            _renderDevices = AudioDeviceManager.GetRenderDevices();
+            _defaultHeadphones = AudioDeviceManager.GetDefaultHeadphones(_renderDevices);
+
+            var physCaptures = _captureDevices.Where(d => !d.IsVirtualCable).ToList();
+            InputMicCombo.ItemsSource = physCaptures;
+            HomeInputMicCombo.ItemsSource = physCaptures;
+            WizardMicCombo.ItemsSource = physCaptures;
+
+            string? curPrefId = _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId;
+            var match = physCaptures.FirstOrDefault(d => string.Equals(d.Id, curPrefId, StringComparison.OrdinalIgnoreCase));
+            if (match != null)
+            {
+                InputMicCombo.SelectedItem = match;
+                HomeInputMicCombo.SelectedItem = match;
+                WizardMicCombo.SelectedItem = match;
+            }
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+    }
+
+    // --- In-Window 5-Tab Settings View & Sheet Navigation ---
+
+    private void OpenSettingsBtn_Click(object sender, RoutedEventArgs e) => OpenSettingsView("calibration");
+
+    private void OpenCalibrationLink_Click(object sender, RoutedEventArgs e) => OpenSettingsView("calibration");
+
+    private void CloseSettingsViewBtn_Click(object sender, RoutedEventArgs e) => CloseSettingsView();
+
+    private void SettingsTabRadio_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.RadioButton rb && rb.Tag is string tab)
+        {
+            SwitchSettingsTab(tab);
+        }
+    }
+
+    private void OpenSettingsView(string tab)
+    {
+        _recordingHotkeyTarget = null;
+        _suppressUiEvents = true;
+        SettingsProviderCombo.SelectedIndex = _settings.DeviceMode == InferenceDeviceMode.DirectMlGpu ? 0 : 1;
+        SettingsAutostartCheck.IsChecked = _settings.StartWithWindows;
+        SettingsAutoSwitchMicCheck.IsChecked = _settings.AutoSwitchWindowsMic;
+        SettingsOsdOverlayCheck.IsChecked = _settings.ShowHotkeyOsdOverlay;
+        _suppressUiEvents = false;
+
+        RefreshProviderStatusText();
+        RefreshHotkeyButtonsUi();
+        SwitchSettingsTab(tab);
+
+        HomeView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Visible;
+        HeaderHomeLeft.Visibility = Visibility.Collapsed;
+        SettingsBtn.Visibility = Visibility.Collapsed;
+        HeaderSettingsLeft.Visibility = Visibility.Visible;
+        HeaderSettingsTitle.Visibility = Visibility.Visible;
+    }
+
+    private void CloseSettingsView()
+    {
+        if (_recordingHotkeyTarget != null)
+        {
+            _recordingHotkeyTarget = null;
+            ApplyConfiguredHotkeys();
+            RefreshHotkeyButtonsUi();
+        }
+
+        SettingsView.Visibility = Visibility.Collapsed;
+        HomeView.Visibility = Visibility.Visible;
+        HeaderSettingsLeft.Visibility = Visibility.Collapsed;
+        HeaderSettingsTitle.Visibility = Visibility.Collapsed;
+        HeaderHomeLeft.Visibility = Visibility.Visible;
+        SettingsBtn.Visibility = Visibility.Visible;
+    }
+
+    private void SwitchSettingsTab(string tab)
+    {
+        PaneCalibration.Visibility = tab == "calibration" ? Visibility.Visible : Visibility.Collapsed;
+        PaneDsp.Visibility = tab == "dsp" ? Visibility.Visible : Visibility.Collapsed;
+        PaneRouting.Visibility = tab == "routing" ? Visibility.Visible : Visibility.Collapsed;
+        PaneHotkeys.Visibility = tab == "hotkeys" ? Visibility.Visible : Visibility.Collapsed;
+        PaneSystem.Visibility = tab == "system" ? Visibility.Visible : Visibility.Collapsed;
+
+        TabCalibrationRadio.IsChecked = tab == "calibration";
+        TabDspRadio.IsChecked = tab == "dsp";
+        TabRoutingRadio.IsChecked = tab == "routing";
+        TabHotkeysRadio.IsChecked = tab == "hotkeys";
+        TabSystemRadio.IsChecked = tab == "system";
+    }
+
+    private void RefreshProviderStatusText()
+    {
+        LblProviderActiveStatus.Text = $"TSE: {_audioEngine.Processor.TseEngine.ActiveProvider}  ·  CAM++: {_audioEngine.Processor.CamEncoder.ActiveProvider}";
+    }
+
+    private void SettingsProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressUiEvents || SettingsProviderCombo.SelectedIndex < 0)
+            return;
+
+        var desired = SettingsProviderCombo.SelectedIndex == 0
+            ? InferenceDeviceMode.DirectMlGpu
+            : InferenceDeviceMode.Cpu;
+
+        if (desired == _settings.DeviceMode)
+            return;
+
+        _settings.DeviceMode = desired;
+        _audioEngine.Processor.SwitchInferenceDevice(desired);
+        RefreshProviderStatusText();
+        SaveSettingsOnly();
+    }
+
+    private void ApplyConfiguredHotkeys()
+    {
+        _hotkeyManager.ApplyBindings(
+            _settings.HotkeyToggleIsolation,
+            _settings.HotkeyPresetFullMuzzle,
+            _settings.HotkeyPresetSelectiveHearing,
+            _settings.HotkeyPresetPoliteNod);
+    }
+
+    private void RefreshHotkeyButtonsUi()
+    {
+        StyleHotkeyButton(HkToggleBtn, _recordingHotkeyTarget == HotkeyAction.ToggleIsolation, _settings.HotkeyToggleIsolation);
+        StyleHotkeyButton(HkPoliteBtn, _recordingHotkeyTarget == HotkeyAction.PresetPoliteNod, _settings.HotkeyPresetPoliteNod);
+        StyleHotkeyButton(HkSelectiveBtn, _recordingHotkeyTarget == HotkeyAction.PresetSelectiveHearing, _settings.HotkeyPresetSelectiveHearing);
+        StyleHotkeyButton(HkMuzzleBtn, _recordingHotkeyTarget == HotkeyAction.PresetFullMuzzle, _settings.HotkeyPresetFullMuzzle);
+    }
+
+    private static void StyleHotkeyButton(System.Windows.Controls.Button btn, bool isRecording, string? boundSpec)
+    {
+        if (isRecording)
+        {
+            btn.Content = "Press key...";
+            btn.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(46, 10, 132, 255));
+            btn.BorderBrush = new SolidColorBrush(AppleBlue);
+            btn.Foreground = new SolidColorBrush(AppleBlue);
+            return;
+        }
+
+        bool hasBinding = GlobalHotkeyManager.TryParseCombo(boundSpec, out _, out _, out string pretty);
+        btn.Content = hasBinding ? pretty : "Not Bound";
+        btn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
+        btn.BorderBrush = new SolidColorBrush(hasBinding
+            ? System.Windows.Media.Color.FromArgb(140, 10, 132, 255)
+            : System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
+        btn.Foreground = new SolidColorBrush(hasBinding
+            ? System.Windows.Media.Color.FromRgb(245, 245, 247)
+            : AppleMuted);
+    }
+
+    private void HotkeyRecordBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string tagStr || !Enum.TryParse<HotkeyAction>(tagStr, out var action))
+            return;
+
+        if (_recordingHotkeyTarget == action)
+        {
+            _recordingHotkeyTarget = null;
+            ApplyConfiguredHotkeys();
+            RefreshHotkeyButtonsUi();
+            return;
+        }
+
+        _recordingHotkeyTarget = action;
+        _hotkeyManager.UnregisterAll();
+        RefreshHotkeyButtonsUi();
+    }
+
+    private void HotkeyClearBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string tagStr || !Enum.TryParse<HotkeyAction>(tagStr, out var action))
+            return;
+
+        _recordingHotkeyTarget = null;
+        SetHotkeySlotValue(action, "");
+        ApplyConfiguredHotkeys();
+        RefreshHotkeyButtonsUi();
+        SaveSettingsOnly();
+    }
+
+    private void SettingsOsdOverlayCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.ShowHotkeyOsdOverlay = SettingsOsdOverlayCheck.IsChecked == true;
+        SaveSettingsOnly();
+    }
+
+    private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (_recordingHotkeyTarget == null || SettingsView.Visibility != Visibility.Visible)
+            return;
+
+        e.Handled = true;
+        if (!GlobalHotkeyManager.TryCaptureFromKeyEvent(e, out bool shouldClear, out string? combo))
+            return;
+
+        var target = _recordingHotkeyTarget.Value;
+        _recordingHotkeyTarget = null;
+
+        if (shouldClear || string.IsNullOrWhiteSpace(combo))
+        {
+            SetHotkeySlotValue(target, "");
+        }
+        else
+        {
+            if (string.Equals(_settings.HotkeyToggleIsolation, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyToggleIsolation = "";
+            if (string.Equals(_settings.HotkeyPresetFullMuzzle, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyPresetFullMuzzle = "";
+            if (string.Equals(_settings.HotkeyPresetSelectiveHearing, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyPresetSelectiveHearing = "";
+            if (string.Equals(_settings.HotkeyPresetPoliteNod, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyPresetPoliteNod = "";
+
+            SetHotkeySlotValue(target, combo);
+        }
+
+        ApplyConfiguredHotkeys();
+        RefreshHotkeyButtonsUi();
+        SaveSettingsOnly();
+    }
+
+    private void SetHotkeySlotValue(HotkeyAction action, string val)
+    {
+        switch (action)
+        {
+            case HotkeyAction.ToggleIsolation: _settings.HotkeyToggleIsolation = val; break;
+            case HotkeyAction.PresetFullMuzzle: _settings.HotkeyPresetFullMuzzle = val; break;
+            case HotkeyAction.PresetSelectiveHearing: _settings.HotkeyPresetSelectiveHearing = val; break;
+            case HotkeyAction.PresetPoliteNod: _settings.HotkeyPresetPoliteNod = val; break;
+        }
+    }
+
+    private void OnGlobalHotkeyPressed(HotkeyAction action)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_recordingHotkeyTarget != null)
+                return;
+
+            switch (action)
+            {
+                case HotkeyAction.ToggleIsolation:
+                    ToggleMasterFilter();
+                    ShowHotkeyOsdIfEnabled(
+                        "",
+                        _settings.FilterEnabled ? "PipeDown — Active" : "PipeDown — Bypassed",
+                        _settings.FilterEnabled ? AppleGreen : AppleRed);
+                    break;
+
+                case HotkeyAction.PresetFullMuzzle:
+                    ApplyPresetViaHotkey(IsolationPreset.FullMuzzle, "", "Mode: Full Muzzle", AppleRed);
+                    break;
+
+                case HotkeyAction.PresetSelectiveHearing:
+                    ApplyPresetViaHotkey(IsolationPreset.SelectiveHearing, "", "Mode: Selective Hearing", AppleBlue);
+                    break;
+
+                case HotkeyAction.PresetPoliteNod:
+                    ApplyPresetViaHotkey(IsolationPreset.PoliteNod, "", "Mode: Polite Nod", AppleGreen);
+                    break;
+            }
+        });
+    }
+
+    private void ApplyPresetViaHotkey(IsolationPreset preset, string icon, string label, System.Windows.Media.Color accent)
+    {
+        _settings.FilterEnabled = true;
+        _settings.ApplyPreset(preset);
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SyncUiFromSettings();
+        SaveSettingsOnly();
+        ShowHotkeyOsdIfEnabled(icon, label, accent);
+    }
+
+    private void ShowHotkeyOsdIfEnabled(string icon, string statusText, System.Windows.Media.Color accentColor)
+    {
+        if (!_settings.ShowHotkeyOsdOverlay)
+            return;
+
+        _osdWindow ??= new OsdOverlayWindow();
+        _osdWindow.ShowToast(icon, statusText, accentColor);
+    }
+
+    private void SettingsAutostartCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        bool val = SettingsAutostartCheck.IsChecked == true;
+        _settings.StartWithWindows = val;
+        WindowsStartupManager.SetEnabled(val);
+        SaveSettingsOnly();
+    }
+
+    private void SettingsAutoSwitchMicCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.AutoSwitchWindowsMic = SettingsAutoSwitchMicCheck.IsChecked == true;
+        if (_settings.AutoSwitchWindowsMic)
+        {
+            ActivateVirtualMicInWindowsSafe();
+        }
+        else
+        {
+            RestoreRealMicInWindowsSafe();
+        }
+        SaveSettingsOnly();
+    }
+
+    // --- Dark System Tray ("PipeDown - Active" / "PipeDown - Bypassed") ---
+
+    private sealed class DarkTrayColorTable : Forms.ProfessionalColorTable
+    {
+        public override System.Drawing.Color ToolStripDropDownBackground => System.Drawing.Color.FromArgb(28, 28, 30);
+        public override System.Drawing.Color MenuBorder => System.Drawing.Color.FromArgb(56, 56, 58);
+        public override System.Drawing.Color MenuItemSelected => System.Drawing.Color.FromArgb(44, 44, 46);
+        public override System.Drawing.Color MenuItemSelectedGradientBegin => System.Drawing.Color.FromArgb(44, 44, 46);
+        public override System.Drawing.Color MenuItemSelectedGradientEnd => System.Drawing.Color.FromArgb(44, 44, 46);
+        public override System.Drawing.Color MenuItemBorder => System.Drawing.Color.FromArgb(72, 72, 74);
+        public override System.Drawing.Color ImageMarginGradientBegin => System.Drawing.Color.FromArgb(28, 28, 30);
+        public override System.Drawing.Color ImageMarginGradientMiddle => System.Drawing.Color.FromArgb(28, 28, 30);
+        public override System.Drawing.Color ImageMarginGradientEnd => System.Drawing.Color.FromArgb(28, 28, 30);
+        public override System.Drawing.Color SeparatorDark => System.Drawing.Color.FromArgb(56, 56, 58);
+        public override System.Drawing.Color SeparatorLight => System.Drawing.Color.FromArgb(56, 56, 58);
+    }
+
+    private sealed class DarkTrayMenuRenderer : Forms.ToolStripProfessionalRenderer
+    {
+        public DarkTrayMenuRenderer() : base(new DarkTrayColorTable()) => RoundedEdges = false;
+
+        protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = System.Drawing.Color.FromArgb(245, 245, 247);
+            base.OnRenderItemText(e);
+        }
+    }
+
+    private void SetupSystemTray()
+    {
+        _iconActive = TrayIconBuilder.CreateTrayIcon(active: true);
+        _iconBypassed = TrayIconBuilder.CreateTrayIcon(active: false);
+
+        var menu = new Forms.ContextMenuStrip
+        {
+            ShowImageMargin = false,
+            BackColor = System.Drawing.Color.FromArgb(28, 28, 30),
+            ForeColor = System.Drawing.Color.FromArgb(245, 245, 247),
+            Font = new System.Drawing.Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Regular),
+            Renderer = new DarkTrayMenuRenderer(),
+            Padding = new Forms.Padding(4)
+        };
+
+        _trayOpenItem = new Forms.ToolStripMenuItem("Open PipeDown") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(8, 4, 8, 4) };
+        _trayOpenItem.Click += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+
+        _trayToggleItem = new Forms.ToolStripMenuItem("Bypass / Resume Isolation") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(8, 4, 8, 4) };
+        _trayToggleItem.Click += (_, _) => Dispatcher.Invoke(ToggleMasterFilter);
+
+        _trayExitItem = new Forms.ToolStripMenuItem("Quit PipeDown") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(8, 4, 8, 4) };
+        _trayExitItem.Click += (_, _) => Dispatcher.Invoke(ExitApplication);
+
+        menu.Items.Add(_trayOpenItem);
+        menu.Items.Add(_trayToggleItem);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add(_trayExitItem);
+
+        _trayIcon = new Forms.NotifyIcon
+        {
+            Icon = _settings.FilterEnabled ? _iconActive : _iconBypassed,
+            Text = _settings.FilterEnabled ? "PipeDown - Active" : "PipeDown - Bypassed",
+            Visible = true,
+            ContextMenuStrip = menu
+        };
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+    }
+
+    private void UpdateTrayVisualState()
+    {
+        if (_trayIcon == null) return;
+        _trayIcon.Icon = _settings.FilterEnabled ? _iconActive : _iconBypassed;
+        _trayIcon.Text = _settings.FilterEnabled ? "PipeDown - Active" : "PipeDown - Bypassed";
+        if (_trayToggleItem != null)
+        {
+            _trayToggleItem.Text = _settings.FilterEnabled
+                ? "Bypass Isolation (Pass Raw Mic)"
+                : "Enable Isolation (Block Other Voices)";
+        }
+    }
+
+    // --- Device Routing & Non-Intrusive VB-Cable Status ---
+
+    private void PopulateDevicesAndStartEngine()
+    {
+        _suppressUiEvents = true;
+        try
+        {
+            _captureDevices = AudioDeviceManager.GetCaptureDevices();
+            _renderDevices = AudioDeviceManager.GetRenderDevices();
+            _defaultHeadphones = AudioDeviceManager.GetDefaultHeadphones(_renderDevices);
+
+            var physCaptures = _captureDevices.Where(d => !d.IsVirtualCable).ToList();
+            InputMicCombo.ItemsSource = physCaptures;
+            HomeInputMicCombo.ItemsSource = physCaptures;
+            WizardMicCombo.ItemsSource = physCaptures;
+
+            var selectedMic = AudioDeviceManager.SelectBestInputMicrophone(_captureDevices, _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId);
+            InputMicCombo.SelectedItem = selectedMic;
+            HomeInputMicCombo.SelectedItem = selectedMic;
+            WizardMicCombo.SelectedItem = selectedMic;
+
+            if (selectedMic is { IsVirtualCable: false })
+            {
+                _settings.LastRealMicDeviceId = selectedMic.Id;
+                PreferredMicUpdated?.Invoke(selectedMic.Id);
+            }
+
+            var noneOption = new AudioDeviceInfo
+            {
+                Id = "",
+                Name = "Local Test Only (No Virtual Cable Output)",
+                IsVirtualCable = false
+            };
+
+            var outputOptions = new List<AudioDeviceInfo> { noneOption };
+            outputOptions.AddRange(_renderDevices.Where(d => d.IsVirtualCable));
+            outputOptions.AddRange(_renderDevices.Where(d => !d.IsVirtualCable).Select(d => new AudioDeviceInfo
+            {
+                Id = d.Id,
+                Name = $"{d.Name} [Speakers/Headphones]",
+                IsDefault = false,
+                IsVirtualCable = false
+            }));
+
+            OutputCableCombo.ItemsSource = outputOptions;
+            var bestCable = AudioDeviceManager.SelectBestVirtualCableOutput(_renderDevices, _settings.PreferredOutputDeviceId);
+            OutputCableCombo.SelectedItem = bestCable != null
+                ? outputOptions.FirstOrDefault(o => o.Id == bestCable.Id) ?? noneOption
+                : noneOption;
+
+            RestartAudioStream();
+            UpdateCableBannerState(OutputCableCombo.SelectedItem as AudioDeviceInfo);
+
+            if (_settings.AutoSwitchWindowsMic && bestCable != null)
+            {
+                ActivateVirtualMicInWindowsSafe();
+            }
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+    }
+
+    private void UpdateCableBannerState(AudioDeviceInfo? selectedOut)
+    {
+        bool hasAnyVirtual = _renderDevices.Any(d => d.IsVirtualCable);
+        bool clearlyNamed = AudioDeviceManager.AreVbCableEndpointsNamedClearly();
+        RenameCableDevicesBtn.Visibility = hasAnyVirtual && !clearlyNamed ? Visibility.Visible : Visibility.Collapsed;
+
+        if (selectedOut is { IsVirtualCable: true } && !string.IsNullOrEmpty(selectedOut.Id))
+        {
+            MissingCableBanner.Visibility = Visibility.Collapsed;
+            CableStatusText.Text = clearlyNamed
+                ? $"Connected · Streaming clean voice to {AudioDeviceManager.PipeDownMicName}"
+                : "Connected · Click 'Rename' to show as PipeDown Microphone";
+            CableStatusText.Foreground = new SolidColorBrush(AppleGreen);
+            OpenCableWizardBtn.Content = "Setup";
+        }
+        else if (!string.IsNullOrEmpty(selectedOut?.Id) && selectedOut is { IsVirtualCable: false })
+        {
+            MissingCableBanner.Visibility = Visibility.Visible;
+            CableBannerShortText.Text = "Output routed to speakers instead of virtual mic";
+            CableStatusText.Text = "Warning: Output is routed to speakers/headphones instead of PipeDown's virtual cable.";
+            CableStatusText.Foreground = new SolidColorBrush(AppleRed);
+            OpenCableWizardBtn.Content = "Fix Routing";
+        }
+        else if (hasAnyVirtual)
+        {
+            MissingCableBanner.Visibility = Visibility.Visible;
+            CableBannerShortText.Text = "Select PipeDown virtual sink in Routing for Discord";
+            CableStatusText.Text = "Virtual driver detected — select the PipeDown sink above to feed Discord & games.";
+            CableStatusText.Foreground = new SolidColorBrush(AppleAmber);
+            OpenCableWizardBtn.Content = "Routing Help";
+        }
+        else
+        {
+            MissingCableBanner.Visibility = Visibility.Visible;
+            CableBannerShortText.Text = "PipeDown Microphone driver needed for Discord routing";
+            CableStatusText.Text = "Virtual microphone driver not installed yet. Click 'Install' for 1-click setup.";
+            CableStatusText.Foreground = new SolidColorBrush(AppleAmber);
+            OpenCableWizardBtn.Content = "Install";
+        }
+
+        if (OnboardingView.Visibility == Visibility.Visible)
+            RefreshWizardDriverCard();
+    }
+
+    private void RestartAudioStream()
+    {
+        var mic = InputMicCombo.SelectedItem as AudioDeviceInfo ?? HomeInputMicCombo.SelectedItem as AudioDeviceInfo;
+        var outDev = OutputCableCombo.SelectedItem as AudioDeviceInfo;
+
+        _settings.PreferredInputDeviceId = mic?.Id;
+        string? outId = outDev?.Id;
+        _settings.PreferredOutputDeviceId = outDev is { IsVirtualCable: true } ? outDev.Id : null;
+
+        _audioEngine.Start(mic?.Id, mic?.Name, outId, _defaultHeadphones?.Id);
+    }
+
+    // --- UI Synchronization & 30 FPS Telemetry Loop ---
+
+    private void SyncUiFromSettings()
+    {
+        _suppressUiEvents = true;
+        try
+        {
+            SliderNeuralIso.Value = Math.Round(_settings.NeuralVoiceIsolation * 100f);
+            SliderSmoothing.Value = Math.Round(_settings.VoiceSmoothingAgc * 100f);
+            SliderSilence.Value = Math.Round(_settings.SilenceCleanup * 100f);
+            SliderGain.Value = Math.Round(_settings.OutputGainDb, 1);
+
+            SliderTargetSens.Value = Math.Round(_settings.TargetVoiceSensitivity * 100f);
+            SliderBlockedThresh.Value = Math.Round(_settings.BlockedVoiceThreshold * 100f);
+            BlockedVoiceEnableCheck.IsChecked = _settings.BlockedVoiceEnabled;
+
+            StudioToneCheck.IsChecked = _settings.StudioTonePolish;
+            CloseToTrayCheck.IsChecked = _settings.MinimizeToTrayOnClose;
+            SettingsAutostartCheck.IsChecked = _settings.StartWithWindows;
+            SettingsAutoSwitchMicCheck.IsChecked = _settings.AutoSwitchWindowsMic;
+            SettingsOsdOverlayCheck.IsChecked = _settings.ShowHotkeyOsdOverlay;
+            SettingsProviderCombo.SelectedIndex = _settings.DeviceMode == InferenceDeviceMode.DirectMlGpu ? 0 : 1;
+
+            PresetMuzzleRadio.IsChecked = _settings.ActivePreset == IsolationPreset.FullMuzzle;
+            PresetSelectiveRadio.IsChecked = _settings.ActivePreset == IsolationPreset.SelectiveHearing;
+            PresetPoliteRadio.IsChecked = _settings.ActivePreset == IsolationPreset.PoliteNod;
+
+            MicHeadsetRadio.IsChecked = _settings.MicType == MicrophoneType.Headset;
+            MicCondenserRadio.IsChecked = _settings.MicType == MicrophoneType.Condenser;
+            MicDynamicRadio.IsChecked = _settings.MicType == MicrophoneType.Dynamic;
+            MicLaptopRadio.IsChecked = _settings.MicType == MicrophoneType.LaptopWebcam;
+
+            UpdateSliderLabels();
+            UpdatePresetExplanation();
+            UpdateMasterPowerVisuals();
+            UpdateTrayVisualState();
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+    }
+
+    private void UpdatePresetExplanation()
+    {
+        LblPresetExplain.Text = _settings.ActivePreset switch
+        {
+            IsolationPreset.FullMuzzle => "Maximum neural isolation + RNNoise + hard background clamping.",
+            IsolationPreset.SelectiveHearing => "Balanced voice clarity with automatic blocked speaker suppression.",
+            IsolationPreset.PoliteNod => "Light extraction for maximum vocal warmth, with blocked clamp when silent.",
+            _ => _settings.AiRnNoiseEnabled
+                ? "Custom Mode · Dual-AI (VoxLock v2 + RNNoise) + Dual-Speaker Gate."
+                : "Custom Mode · VoxLock v2 FP16 + Dual-Speaker Gate."
+        };
+    }
+
+    private void UpdateSliderLabels()
+    {
+        ValNeuralIsoText.Text = $"{SliderNeuralIso.Value:F0}%";
+        ValSmoothingText.Text = $"{SliderSmoothing.Value:F0}%";
+        ValSilenceText.Text = $"{SliderSilence.Value:F0}%";
+        double g = SliderGain.Value;
+        ValGainText.Text = g >= 0 ? $"+{g:F1} dB" : $"{g:F1} dB";
+    }
+
+    private void RefreshEnrollmentSummaries()
+    {
+        if (!_audioEngine.Processor.TseEngine.IsModelLoaded)
+        {
+            TargetProfilePill.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, 255, 69, 58));
+            TargetProfilePillText.Text = "Error";
+            TargetProfilePillText.Foreground = new SolidColorBrush(AppleRed);
+            TargetEnrollmentStatusText.Text = _audioEngine.Processor.TseEngine.ModelDiagnostics;
+        }
+        else if (_targetTseEnrollment.IsEnrolled)
+        {
+            TargetProfilePill.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(34, 48, 209, 88));
+            TargetProfilePillText.Text = "Locked On";
+            TargetProfilePillText.Foreground = new SolidColorBrush(AppleGreen);
+            TargetEnrollmentStatusText.Text = "Target voice kept clear in calls";
+            EnrollTargetBtn.Content = "Re-Enroll";
+        }
+        else
+        {
+            TargetProfilePill.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(36, 255, 159, 10));
+            TargetProfilePillText.Text = "Required";
+            TargetProfilePillText.Foreground = new SolidColorBrush(AppleAmber);
+            TargetEnrollmentStatusText.Text = "Read aloud (6–15s) to lock onto your voice";
+            EnrollTargetBtn.Content = "Enroll";
+        }
+
+        ResetTargetProfileBtn.IsEnabled = _targetTseEnrollment.IsEnrolled;
+        ResetTargetProfileBtn.Opacity = _targetTseEnrollment.IsEnrolled ? 1.0 : 0.35;
+
+        if (_blockedEmbedding.IsEnrolled)
+        {
+            BlockedProfilePill.Background = new SolidColorBrush(_settings.BlockedVoiceEnabled
+                ? System.Windows.Media.Color.FromArgb(36, 255, 69, 58)
+                : System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+            BlockedProfilePillText.Text = _settings.BlockedVoiceEnabled ? "Armed" : "Paused";
+            BlockedProfilePillText.Foreground = new SolidColorBrush(_settings.BlockedVoiceEnabled ? AppleRed : AppleMuted);
+            BlockedEnrollmentStatusText.Text = _settings.BlockedVoiceEnabled
+                ? "Hard mute (-∞ dB) when only they speak"
+                : "Blocked voice profile paused";
+            EnrollBlockedBtn.Content = "Re-Enroll";
+            BlockedAvatarBadge.Opacity = _settings.BlockedVoiceEnabled ? 1.0 : 0.45;
+        }
+        else
+        {
+            BlockedProfilePill.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+            BlockedProfilePillText.Text = "Optional";
+            BlockedProfilePillText.Foreground = new SolidColorBrush(AppleMuted);
+            BlockedEnrollmentStatusText.Text = "Optionally enroll a nearby speaker to clamp";
+            EnrollBlockedBtn.Content = "Enroll";
+            BlockedAvatarBadge.Opacity = 0.55;
+        }
+
+        ResetBlockedProfileBtn.IsEnabled = _blockedEmbedding.IsEnrolled;
+        ResetBlockedProfileBtn.Opacity = _blockedEmbedding.IsEnrolled ? 1.0 : 0.35;
+    }
+
+    private void UpdateMasterPowerVisuals()
+    {
+        bool prev = _suppressUiEvents;
+        _suppressUiEvents = true;
+        MasterToggleSwitch.IsChecked = _settings.FilterEnabled;
+        _suppressUiEvents = prev;
+
+        HeaderActiveDot.Fill = new SolidColorBrush(_settings.FilterEnabled ? AppleGreen : AppleSubtleGray);
+    }
+
+    private void UiTimer_Tick(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized || !IsVisible)
+            return;
+
+        var tel = _audioEngine.Processor.Telemetry;
+        PerfBadgeText.Text = $"CPU {tel.CpuUsagePercent:F1}% · ~{tel.LatencyMs:F0} ms";
+
+        static double DbToFraction(float db) => Math.Clamp((db + 65.0) / 65.0, 0.0, 1.0);
+        double inFrac = DbToFraction(tel.InputDb);
+        double outFrac = tel.OutputDb <= -68f ? 0.0 : DbToFraction(tel.OutputDb);
+
+        string inDbStr = $"{tel.InputDb:F0} dB";
+        string outDbStr = tel.OutputDb <= -68f ? "-∞ dB" : $"{tel.OutputDb:F0} dB";
+
+        // Update Home View Live Voice Visualizer & Slim Meter Strip
+        if (HomeView.Visibility == Visibility.Visible)
+        {
+            UpdateVoiceVisualizer(tel);
+
+            double hInW = HomeInputMeterTrack.ActualWidth;
+            if (hInW > 10) HomeInputMeterFill.Width = hInW * inFrac;
+
+            double hOutW = HomeOutputMeterTrack.ActualWidth;
+            if (hOutW > 10)
+            {
+                HomeOutputMeterFill.Width = hOutW * outFrac;
+                var outCol = tel.SpeakerStatus == LiveSpeakerStatus.BlockedMuted
+                    ? AppleRed
+                    : (tel.SpeakerStatus == LiveSpeakerStatus.BothSpeaking ? AppleBlue : AppleGreen);
+                HomeOutputMeterFill.Background = new SolidColorBrush(outCol);
+            }
+
+            HomeInputDbText.Text = inDbStr;
+            HomeOutputDbText.Text = outDbStr;
+            HomeOutputDbText.Foreground = new SolidColorBrush(outFrac > 0 ? AppleGreen : AppleMuted);
+        }
+
+        // Update Settings -> Calibration Detailed Meters & Similarity Bars
+        if (SettingsView.Visibility == Visibility.Visible && PaneCalibration.Visibility == Visibility.Visible)
+        {
+            double inW = InputMeterTrack.ActualWidth;
+            if (inW > 10) InputMeterFill.Width = inW * inFrac;
+
+            double supW = SuppressedMeterTrack.ActualWidth;
+            if (supW > 10)
+            {
+                SuppressedMeterFill.Width = supW * DbToFraction(tel.SuppressedOtherDb);
+                SuppressedPeakMarker.Margin = new Thickness(Math.Clamp(supW * DbToFraction(tel.SuppressedPeakDb) - 1.0, 0, supW - 2), 0, 0, 0);
+            }
+
+            double outW = OutputMeterTrack.ActualWidth;
+            if (outW > 10) OutputMeterFill.Width = outW * outFrac;
+
+            InputDbText.Text = inDbStr;
+            OutputDbText.Text = outDbStr;
+
+            string engineLabel = tel.IsNeuralTseActive
+                ? (tel.IsRnNoiseActive ? "VoxLock v2 + RNNoise" : "VoxLock v2 FP16")
+                : (_targetTseEnrollment.IsEnrolled ? "Bypassed" : "Needs Profile");
+            string sign = tel.AgcGainDb >= 0 ? "+" : "";
+            AiAgcBadgeText.Text = $"{engineLabel} · AGC {sign}{tel.AgcGainDb:F1} dB";
+
+            if (tel.IsBlockedVoiceClamped)
+            {
+                SuppressedStatusText.Text = "Clamped (-∞)";
+                SuppressedStatusText.Foreground = new SolidColorBrush(AppleRed);
+            }
+            else if (tel.IsOtherVoiceSuppressed)
+            {
+                SuppressedStatusText.Text = $"-{tel.SuppressionReductionDb:F0} dB";
+                SuppressedStatusText.Foreground = new SolidColorBrush(AppleAmber);
+            }
+            else
+            {
+                SuppressedStatusText.Text = "Quiet";
+                SuppressedStatusText.Foreground = new SolidColorBrush(AppleMuted);
+            }
+
+            double tSimW = TargetSimTrack.ActualWidth;
+            if (tSimW > 10)
+            {
+                TargetSimFill.Width = tSimW * Math.Clamp(tel.TargetSimilarity, 0f, 1f);
+                TargetThreshTick.Margin = new Thickness(Math.Clamp(tSimW * _settings.TargetVoiceSensitivity - 1.25, 0, tSimW - 3), 0, 0, 0);
+            }
+            ValTargetSensText.Text = $"{tel.TargetSimilarity * 100:F0}%  ·  Thresh {_settings.TargetVoiceSensitivity * 100:F0}%";
+
+            double bSimW = BlockedSimTrack.ActualWidth;
+            if (bSimW > 10)
+            {
+                BlockedSimFill.Width = bSimW * Math.Clamp(tel.BlockedSimilarity, 0f, 1f);
+                BlockedThreshTick.Margin = new Thickness(Math.Clamp(bSimW * _settings.BlockedVoiceThreshold - 1.25, 0, bSimW - 3), 0, 0, 0);
+            }
+            ValBlockedThreshText.Text = $"{tel.BlockedSimilarity * 100:F0}%  ·  Thresh {_settings.BlockedVoiceThreshold * 100:F0}%";
+        }
+
+        // Gate caption
+        LiveGateBadgeText.Text = !_settings.FilterEnabled
+            ? "Raw Mic"
+            : (tel.GateGainLinear <= 0.001f
+                ? "-∞ dB Clamped"
+                : (tel.GateGainLinear < 0.98f ? $"Gate {20f * MathF.Log10(tel.GateGainLinear):F0} dB" : "Gate Open"));
+
+        // Hero + Calibration Status Pill
+        if (_audioEngine.IsMicDisconnectedWaiting)
+        {
+            SetLiveBadgeVisual("Mic Disconnected", AppleAmber, System.Windows.Media.Color.FromArgb(36, 255, 159, 10));
+        }
+        else if (!string.IsNullOrEmpty(_audioEngine.ActiveError))
+        {
+            SetLiveBadgeVisual(_audioEngine.ActiveError, AppleRed, System.Windows.Media.Color.FromArgb(36, 255, 69, 58));
+        }
+        else if (!_settings.FilterEnabled)
+        {
+            SetLiveBadgeVisual("Bypassed", AppleMuted, System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+        }
+        else if (!_targetTseEnrollment.IsEnrolled)
+        {
+            SetLiveBadgeVisual("Enroll Voice to Begin", AppleAmber, System.Windows.Media.Color.FromArgb(36, 255, 159, 10));
+        }
+        else
+        {
+            switch (tel.SpeakerStatus)
+            {
+                case LiveSpeakerStatus.BlockedMuted:
+                    SetLiveBadgeVisual("Other Voice Muted", AppleRed, System.Windows.Media.Color.FromArgb(36, 255, 69, 58));
+                    break;
+                case LiveSpeakerStatus.BothSpeaking:
+                    SetLiveBadgeVisual("Isolating My Voice", AppleBlue, System.Windows.Media.Color.FromArgb(36, 10, 132, 255));
+                    break;
+                case LiveSpeakerStatus.TargetSpeaking:
+                    SetLiveBadgeVisual("My Voice", AppleGreen, System.Windows.Media.Color.FromArgb(36, 48, 209, 88));
+                    break;
+                default:
+                    SetLiveBadgeVisual("Idle", AppleMuted, System.Windows.Media.Color.FromArgb(34, 142, 142, 147));
+                    break;
+            }
+        }
+
+        // Onboarding Step 2 Live Mic Check
+        if (OnboardingView.Visibility == Visibility.Visible && _wizardStep == 2)
+        {
+            double wMicW = WizMicMeterTrack.ActualWidth;
+            if (wMicW > 10) WizMicMeterFill.Width = wMicW * inFrac;
+            WizMicDbText.Text = inDbStr;
+        }
+
+        // Enrollment Progress (Onboarding Wizard Steps 3 & 4 OR Re-Enroll Modal)
+        if (_audioEngine.Processor.IsRecordingEnrollment)
+        {
+            float p = _audioEngine.Processor.EnrollmentProgress * 100f;
+            float elapsedSec = _audioEngine.Processor.EnrollmentElapsedSeconds;
+            float totalSec = Math.Max(1f, _audioEngine.Processor.EnrollmentDurationSeconds);
+            bool canFinishEarly = elapsedSec >= 6.0f;
+
+            if (OnboardingView.Visibility == Visibility.Visible)
+            {
+                if (_audioEngine.Processor.ActiveEnrollmentRole == EnrollmentRole.TargetKeep)
+                {
+                    WizTargetProgressBar.Value = p;
+                    WizTargetTimeText.Text = $"{elapsedSec:F1}s / {totalSec:F0}s";
+                    WizTargetStatusLabel.Text = canFinishEarly ? "Keep reading — or click Done now" : "Listening to your voice...";
+                    WizFinishTargetEarlyBtn.IsEnabled = canFinishEarly;
+                }
+                else
+                {
+                    WizBlockedProgressBar.Value = p;
+                    WizBlockedTimeText.Text = $"{elapsedSec:F1}s / {totalSec:F0}s";
+                    WizBlockedStatusLabel.Text = canFinishEarly ? "Keep reading — or click Done now" : "Capturing room voice...";
+                    WizFinishBlockedEarlyBtn.IsEnabled = canFinishEarly;
+                }
+            }
+            else
+            {
+                EnrollProgressBar.Value = p;
+                EnrollPercentLabel.Text = $"{elapsedSec:F1}s / {totalSec:F0}s";
+                EnrollProgressStatus.Text = canFinishEarly ? "Keep reading — or click Done now" : "Capturing voiceprint...";
+                FinishEnrollEarlyBtn.IsEnabled = canFinishEarly;
+            }
+
+            if (p >= 100f)
+                CompleteVoiceEnrollment();
+        }
+
+        // 10s Voice Check Sheet Progress
+        if (_audioEngine.Processor.IsRecordingAbTest)
+        {
+            float progress = _audioEngine.Processor.AbTestProgress;
+            int remSec = Math.Max(1, (int)Math.Ceiling((1f - progress) * 10f));
+            double elapsedSec = Math.Clamp(progress * 10.0, 0.0, 10.0);
+            AbProgressBar.Value = progress * 100.0;
+            AbTimeText.Text = $"{elapsedSec:F1}s / 10s";
+            RecordAbBtn.Content = $"Recording ({remSec}s)...";
+            AbStatusText.Text = "Speak together now...";
+        }
+        else if (RecordAbBtn.Content is string rs && rs.StartsWith("Recording"))
+        {
+            RecordAbBtn.Content = "Record Again";
+            AbProgressBar.Value = 100;
+            AbTimeText.Text = "10.0s / 10s";
+            var (raw, clean) = _audioEngine.Processor.GetAbTestBuffers();
+            bool has = raw != null && clean != null;
+            PlayRawBtn.IsEnabled = has;
+            PlayCleanBtn.IsEnabled = has;
+            AbStatusText.Text = has ? "Sample ready — compare below" : "Ready to record";
+        }
+    }
+
+    private void SetLiveBadgeVisual(string text, System.Windows.Media.Color accent, System.Windows.Media.Color bg)
+    {
+        var accentBrush = new SolidColorBrush(accent);
+        LiveStateText.Text = text;
+        LiveStateText.Foreground = accentBrush;
+        LiveStateDot.Fill = accentBrush;
+        LiveStateBadgeBorder.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(72, accent.R, accent.G, accent.B));
+        LiveStateBadgeBorder.Background = new SolidColorBrush(bg);
+
+        CalLiveStateText.Text = text;
+        CalLiveStateText.Foreground = accentBrush;
+    }
+
+    // --- Window Lifecycle & CoreAudio Journal Integration ---
+
+    private void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_startupRecoveryMessage))
+        {
+            FooterRecoveryNotice.Text = _startupRecoveryMessage;
+            FooterRecoveryNotice.Visibility = Visibility.Visible;
+        }
+
+        // Launch the clean 5-step Apple Onboarding Wizard on first run when no voice is enrolled yet
+        if (!_settings.HasCompletedOnboarding && !_targetTseEnrollment.IsEnrolled)
+        {
+            OpenOnboardingWizard(1);
+            return;
+        }
+
+        // Never auto-download or silently run elevated installers on startup outside guided onboarding
+        bool hasVirtualCable = _renderDevices.Any(d => d.IsVirtualCable);
+        if (!hasVirtualCable && !_settings.HasCompletedSetupGuide)
+        {
+            OpenCableModalAndRefreshStatus();
+        }
+    }
+
+    private void Window_StateChanged(object sender, EventArgs e)
+    {
+        bool isMax = WindowState == WindowState.Maximized;
+        RootWindowBorder.Margin = isMax ? new Thickness(7) : new Thickness(0);
+        RootWindowBorder.BorderThickness = isMax ? new Thickness(0) : new Thickness(1);
+
+        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+        if (chrome != null)
+        {
+            chrome.ResizeBorderThickness = isMax ? new Thickness(0) : new Thickness(6);
+            chrome.CaptionHeight = isMax ? 54 : 48;
+            chrome.CornerRadius = isMax ? new CornerRadius(0) : new CornerRadius(14);
+        }
+    }
+
+    private void MinimizeButton_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void FullExitButton_Click(object sender, RoutedEventArgs e) => ExitApplication();
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settings.MinimizeToTrayOnClose)
+            HideToSystemTray();
+        else
+            ExitApplication();
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_forceExit && _settings.MinimizeToTrayOnClose)
+        {
+            e.Cancel = true;
+            HideToSystemTray();
+            return;
+        }
+        RestoreRealMicInWindowsSafe();
+        base.OnClosing(e);
+    }
+
+    private void ActivateVirtualMicInWindowsSafe()
+    {
+        string? physMicId = _settings.LastRealMicDeviceId ?? _settings.PreferredInputDeviceId;
+        CoreAudioCrashJournal.SwitchWindowsToVirtualCableWithJournal(physMicId, _defaultHeadphones?.Id);
+    }
+
+    public void RestoreRealMicInWindowsSafe()
+    {
+        string? physMicId = _settings.LastRealMicDeviceId ?? _settings.PreferredInputDeviceId;
+        CoreAudioCrashJournal.RestorePhysicalMicAndClearJournal(physMicId);
+    }
+
+    private void HideToSystemTray()
+    {
+        _uiTimer.Stop();
+        Hide();
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    public void BringToForegroundFromTray()
+    {
+        RestoreFromTray();
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+                SetForegroundWindow(hwnd);
+            Topmost = true;
+            Topmost = false;
+            Focus();
+        }
+        catch { }
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+        _uiTimer.Start();
+    }
+
+    private void ExitApplication()
+    {
+        _forceExit = true;
+        _uiTimer.Stop();
+        SaveSettingsOnly();
+        _hotkeyManager.Dispose();
+        _osdWindow?.DisposeClose();
+        _audioEngine.Dispose();
+        RestoreRealMicInWindowsSafe();
+
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        }
+        _iconActive?.Dispose();
+        _iconBypassed?.Dispose();
+        System.Windows.Application.Current.Shutdown();
+    }
+
+    // --- Controls, Presets, Calibration & Sliders ---
+
+    private void MasterToggleSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.FilterEnabled = MasterToggleSwitch.IsChecked == true;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        UpdateMasterPowerVisuals();
+        UpdateTrayVisualState();
+        SaveSettingsOnly();
+    }
+
+    private void ToggleMasterFilter()
+    {
+        _settings.FilterEnabled = !_settings.FilterEnabled;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        UpdateMasterPowerVisuals();
+        UpdateTrayVisualState();
+        SaveSettingsOnly();
+    }
+
+    private void CalibrationSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressUiEvents || !IsLoaded) return;
+
+        _settings.TargetVoiceSensitivity = (float)(SliderTargetSens.Value / 100.0);
+        _settings.BlockedVoiceThreshold = (float)(SliderBlockedThresh.Value / 100.0);
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SaveSettingsOnly();
+    }
+
+    private void BlockedVoiceEnableCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.BlockedVoiceEnabled = BlockedVoiceEnableCheck.IsChecked == true;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        RefreshEnrollmentSummaries();
+        UpdateMasterPowerVisuals();
+        SaveSettingsOnly();
+    }
+
+    private void RefreshDevicesButton_Click(object sender, RoutedEventArgs e) => PopulateDevicesAndStartEngine();
+
+    private void HomeInputMicCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        ApplySelectedPhysicalMic(HomeInputMicCombo.SelectedItem as AudioDeviceInfo);
+    }
+
+    private void WizardMicCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        ApplySelectedPhysicalMic(WizardMicCombo.SelectedItem as AudioDeviceInfo);
+    }
+
+    private void InputMicCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        ApplySelectedPhysicalMic(InputMicCombo.SelectedItem as AudioDeviceInfo);
+    }
+
+    private void ApplySelectedPhysicalMic(AudioDeviceInfo? mic)
+    {
+        _suppressUiEvents = true;
+        try
+        {
+            InputMicCombo.SelectedItem = mic;
+            HomeInputMicCombo.SelectedItem = mic;
+            WizardMicCombo.SelectedItem = mic;
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+
+        if (mic is { IsVirtualCable: false })
+        {
+            _settings.LastRealMicDeviceId = mic.Id;
+            PreferredMicUpdated?.Invoke(mic.Id);
+            if (_settings.AutoSwitchWindowsMic)
+            {
+                ActivateVirtualMicInWindowsSafe();
+            }
+        }
+        RestartAudioStream();
+        SaveSettingsOnly();
+    }
+
+    private void OutputCableCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        UpdateCableBannerState(OutputCableCombo.SelectedItem as AudioDeviceInfo);
+        RestartAudioStream();
+        SaveSettingsOnly();
+    }
+
+    private void PresetRadio_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        if (PresetMuzzleRadio.IsChecked == true)
+            _settings.ApplyPreset(IsolationPreset.FullMuzzle);
+        else if (PresetSelectiveRadio.IsChecked == true)
+            _settings.ApplyPreset(IsolationPreset.SelectiveHearing);
+        else if (PresetPoliteRadio.IsChecked == true)
+            _settings.ApplyPreset(IsolationPreset.PoliteNod);
+
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SyncUiFromSettings();
+        SaveSettingsOnly();
+    }
+
+    private void MicTypeRadio_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents || sender is not System.Windows.Controls.RadioButton rb || rb.Tag is not string tagStr)
+            return;
+        if (Enum.TryParse<MicrophoneType>(tagStr, out var micType))
+        {
+            _settings.MicType = micType;
+            _audioEngine.Processor.UpdateSettings(_settings);
+            SaveSettingsOnly();
+        }
+    }
+
+    private void AnySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressUiEvents || !IsLoaded) return;
+
+        _settings.ActivePreset = IsolationPreset.Custom;
+        _settings.NeuralVoiceIsolation = (float)(SliderNeuralIso.Value / 100.0);
+        _settings.VoiceSmoothingAgc = (float)(SliderSmoothing.Value / 100.0);
+        _settings.SilenceCleanup = (float)(SliderSilence.Value / 100.0);
+        _settings.OutputGainDb = (float)SliderGain.Value;
+
+        if (_settings.NeuralVoiceIsolation < 0.96f)
+        {
+            _settings.AiRnNoiseEnabled = false;
+            _settings.AiRnNoiseStrength = 0f;
+            _settings.UseHardMaxMask = false;
+        }
+
+        _suppressUiEvents = true;
+        PresetMuzzleRadio.IsChecked = false;
+        PresetSelectiveRadio.IsChecked = false;
+        PresetPoliteRadio.IsChecked = false;
+        _suppressUiEvents = false;
+
+        UpdateSliderLabels();
+        UpdatePresetExplanation();
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SaveSettingsOnly();
+    }
+
+    private void AnyToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.StudioTonePolish = StudioToneCheck.IsChecked == true;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SaveSettingsOnly();
+    }
+
+    private void CloseToTrayCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.MinimizeToTrayOnClose = CloseToTrayCheck.IsChecked == true;
+        SaveSettingsOnly();
+    }
+
+    // --- Dual Voice Enrollment (My Voice & Blocked Voice) ---
+
+    private void ShowDarkDialog(string title, string body, string primaryText, Action? onPrimary = null, string? secondaryText = null)
+    {
+        DarkDialogTitle.Text = title;
+        DarkDialogBody.Text = body;
+        DarkDialogPrimaryBtn.Content = primaryText;
+        _darkDialogPrimaryAction = onPrimary;
+
+        if (!string.IsNullOrEmpty(secondaryText))
+        {
+            DarkDialogSecondaryBtn.Content = secondaryText;
+            DarkDialogSecondaryBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            DarkDialogSecondaryBtn.Visibility = Visibility.Collapsed;
+        }
+
+        DarkDialogModal.Visibility = Visibility.Visible;
+    }
+
+    private void DarkDialogPrimaryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        DarkDialogModal.Visibility = Visibility.Collapsed;
+        var act = _darkDialogPrimaryAction;
+        _darkDialogPrimaryAction = null;
+        act?.Invoke();
+    }
+
+    private void DarkDialogSecondaryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        DarkDialogModal.Visibility = Visibility.Collapsed;
+        _darkDialogPrimaryAction = null;
+    }
+
+    private void StartTargetEnrollmentBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _modalEnrollRole = EnrollmentRole.TargetKeep;
+        EnrollModalTitle.Text = "Enroll My Voice (6–15s)";
+        EnrollModalInstruction.Text = "Read the lines below aloud at your normal voice volume while nearby speakers stay quiet:";
+        EnrollSamplePassage.Text = TargetReadAloudPrompts[_targetPromptIndex % TargetReadAloudPrompts.Length];
+        EnrollProgressStatus.Text = "Capturing VoxLock v2 FP16 + CAM++ voiceprint...";
+        EnrollProgressStatus.Foreground = new SolidColorBrush(AppleBlue);
+        EnrollProgressBar.Foreground = new SolidColorBrush(AppleBlue);
+        EnrollProgressBar.Value = 0;
+        EnrollPercentLabel.Text = "0.0s / 15s";
+        FinishEnrollEarlyBtn.IsEnabled = false;
+        EnrollmentModal.Visibility = Visibility.Visible;
+        _audioEngine.Processor.StartVoiceEnrollmentRecording(EnrollmentRole.TargetKeep, 15f);
+    }
+
+    private void StartBlockedEnrollmentBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _modalEnrollRole = EnrollmentRole.BlockedMute;
+        EnrollModalTitle.Text = "Enroll Blocked Voice (6–15s)";
+        EnrollModalInstruction.Text = "Stay quiet at your PC while the other person sits at their desk and talks + calls out loudly:";
+        EnrollSamplePassage.Text = BlockedReadAloudPrompts[_blockedPromptIndex % BlockedReadAloudPrompts.Length];
+        EnrollProgressStatus.Text = "Capturing room-distance negative voiceprint...";
+        EnrollProgressStatus.Foreground = new SolidColorBrush(AppleRed);
+        EnrollProgressBar.Foreground = new SolidColorBrush(AppleRed);
+        EnrollProgressBar.Value = 0;
+        EnrollPercentLabel.Text = "0.0s / 15s";
+        FinishEnrollEarlyBtn.IsEnabled = false;
+        EnrollmentModal.Visibility = Visibility.Visible;
+        _audioEngine.Processor.StartVoiceEnrollmentRecording(EnrollmentRole.BlockedMute, 15f);
+    }
+
+    private void ShuffleModalPromptBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_modalEnrollRole == EnrollmentRole.TargetKeep)
+        {
+            _targetPromptIndex = (_targetPromptIndex + 1) % TargetReadAloudPrompts.Length;
+            EnrollSamplePassage.Text = TargetReadAloudPrompts[_targetPromptIndex];
+        }
+        else
+        {
+            _blockedPromptIndex = (_blockedPromptIndex + 1) % BlockedReadAloudPrompts.Length;
+            EnrollSamplePassage.Text = BlockedReadAloudPrompts[_blockedPromptIndex];
+        }
+    }
+
+    private void FinishEnrollEarlyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_audioEngine.Processor.IsRecordingEnrollment && _audioEngine.Processor.EnrollmentElapsedSeconds >= 6.0f)
+        {
+            CompleteVoiceEnrollment();
+        }
+    }
+
+    private void CancelEnrollmentBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _audioEngine.Processor.CancelEnrollmentRecording();
+        EnrollmentModal.Visibility = Visibility.Collapsed;
+    }
+
+    private void CompleteVoiceEnrollment()
+    {
+        bool inWizard = OnboardingView.Visibility == Visibility.Visible;
+        var (ok, msg, role, updatedTse, updatedEmb) = _audioEngine.Processor.FinishVoiceEnrollment();
+        EnrollmentModal.Visibility = Visibility.Collapsed;
+
+        if (ok)
+        {
+            if (role == EnrollmentRole.TargetKeep)
+            {
+                _targetTseEnrollment = updatedTse;
+                _targetEmbedding = updatedEmb;
+                AppStorage.SaveTargetTseEnrollment(_targetTseEnrollment);
+                AppStorage.SaveTargetEmbedding(_targetEmbedding);
+
+                if (inWizard)
+                {
+                    WizTargetProgressBar.Value = 100;
+                    WizTargetTimeText.Text = "Locked In";
+                    WizTargetStatusLabel.Text = "Voiceprint ready!";
+                    WizRecordTargetBtn.Content = "Re-Record";
+                    WizFinishTargetEarlyBtn.IsEnabled = false;
+                    WizTargetDoneText.Text = "My Voice locked in! Click Continue whenever you're ready.";
+                    WizTargetDoneBanner.Visibility = Visibility.Visible;
+                }
+            }
+            else
+            {
+                _blockedEmbedding = updatedEmb;
+                _settings.BlockedVoiceEnabled = true;
+                BlockedVoiceEnableCheck.IsChecked = true;
+                _audioEngine.Processor.UpdateSettings(_settings);
+                AppStorage.SaveBlockedEmbedding(_blockedEmbedding);
+                SaveSettingsOnly();
+
+                if (inWizard)
+                {
+                    WizBlockedProgressBar.Value = 100;
+                    WizBlockedTimeText.Text = "Armed";
+                    WizBlockedStatusLabel.Text = "Blocked voice captured!";
+                    WizRecordBlockedBtn.Content = "Re-Record";
+                    WizFinishBlockedEarlyBtn.IsEnabled = false;
+                    WizBlockedDoneText.Text = "Blocked Voice armed (-∞ dB single-talk mute ready).";
+                    WizBlockedDoneBanner.Visibility = Visibility.Visible;
+                }
+            }
+
+            RefreshEnrollmentSummaries();
+            UpdateMasterPowerVisuals();
+        }
+        else if (inWizard)
+        {
+            if (role == EnrollmentRole.TargetKeep)
+            {
+                WizTargetStatusLabel.Text = "Press Record and read aloud";
+                WizTargetTimeText.Text = "0.0s / 15s";
+                WizTargetProgressBar.Value = 0;
+                WizRecordTargetBtn.Content = "Start Recording (Up to 15s)";
+                WizFinishTargetEarlyBtn.IsEnabled = false;
+            }
+            else
+            {
+                WizBlockedStatusLabel.Text = "Stay quiet while they read aloud";
+                WizBlockedTimeText.Text = "0.0s / 15s";
+                WizBlockedProgressBar.Value = 0;
+                WizRecordBlockedBtn.Content = "Record Blocked (Up to 15s)";
+                WizFinishBlockedEarlyBtn.IsEnabled = false;
+            }
+        }
+
+        if (!inWizard || !ok)
+        {
+            ShowDarkDialog(
+                ok
+                    ? (role == EnrollmentRole.TargetKeep ? "My Voice Locked In" : "Blocked Voice Added")
+                    : "Enrollment Incomplete",
+                msg,
+                "OK");
+        }
+    }
+
+    // --- 5-Step Apple-Style First-Run Onboarding Wizard ---
+
+    private void LaunchOnboardingWizardBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CloseSettingsView();
+        OpenOnboardingWizard(1);
+    }
+
+    private void OpenOnboardingWizard(int startStep)
+    {
+        WizTargetPromptText.Text = TargetReadAloudPrompts[_targetPromptIndex % TargetReadAloudPrompts.Length];
+        WizBlockedPromptText.Text = BlockedReadAloudPrompts[_blockedPromptIndex % BlockedReadAloudPrompts.Length];
+
+        WizTargetDoneBanner.Visibility = _targetTseEnrollment.IsEnrolled ? Visibility.Visible : Visibility.Collapsed;
+        WizBlockedDoneBanner.Visibility = _blockedEmbedding.IsEnrolled ? Visibility.Visible : Visibility.Collapsed;
+        WizRecordTargetBtn.Content = _targetTseEnrollment.IsEnrolled ? "Re-Record" : "Start Recording (Up to 15s)";
+        WizRecordBlockedBtn.Content = _blockedEmbedding.IsEnrolled ? "Re-Record" : "Record Blocked (Up to 15s)";
+        WizFinishTargetEarlyBtn.IsEnabled = false;
+        WizFinishBlockedEarlyBtn.IsEnabled = false;
+
+        RefreshWizardDriverCard();
+
+        HomeView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Collapsed;
+        HeaderHomeLeft.Visibility = Visibility.Collapsed;
+        HeaderSettingsLeft.Visibility = Visibility.Collapsed;
+        HeaderSettingsTitle.Visibility = Visibility.Collapsed;
+        SettingsBtn.Visibility = Visibility.Collapsed;
+
+        HeaderOnboardingLeft.Visibility = Visibility.Visible;
+        HeaderOnboardingDots.Visibility = Visibility.Visible;
+        OnboardingView.Visibility = Visibility.Visible;
+
+        ShowWizardStep(startStep);
+    }
+
+    private void CloseOnboardingWizard(bool markCompleted)
+    {
+        if (_audioEngine.Processor.IsRecordingEnrollment)
+            _audioEngine.Processor.CancelEnrollmentRecording();
+
+        if (markCompleted)
+        {
+            _settings.HasCompletedOnboarding = true;
+            _settings.HasCompletedSetupGuide = true;
+            SaveSettingsOnly();
+        }
+
+        OnboardingView.Visibility = Visibility.Collapsed;
+        HeaderOnboardingLeft.Visibility = Visibility.Collapsed;
+        HeaderOnboardingDots.Visibility = Visibility.Collapsed;
+        HeaderHomeLeft.Visibility = Visibility.Visible;
+        SettingsBtn.Visibility = Visibility.Visible;
+        HomeView.Visibility = Visibility.Visible;
+    }
+
+    private void ShowWizardStep(int step)
+    {
+        if (_audioEngine.Processor.IsRecordingEnrollment)
+            _audioEngine.Processor.CancelEnrollmentRecording();
+
+        _wizardStep = Math.Clamp(step, 1, 5);
+        WizStep1Driver.Visibility = _wizardStep == 1 ? Visibility.Visible : Visibility.Collapsed;
+        WizStep2Mic.Visibility = _wizardStep == 2 ? Visibility.Visible : Visibility.Collapsed;
+        WizStep3MyVoice.Visibility = _wizardStep == 3 ? Visibility.Visible : Visibility.Collapsed;
+        WizStep4BlockedVoice.Visibility = _wizardStep == 4 ? Visibility.Visible : Visibility.Collapsed;
+        WizStep5Ready.Visibility = _wizardStep == 5 ? Visibility.Visible : Visibility.Collapsed;
+
+        System.Windows.Shapes.Ellipse[] dots = [WizDot1, WizDot2, WizDot3, WizDot4, WizDot5];
+        for (int i = 0; i < dots.Length; i++)
+        {
+            bool active = (i + 1) == _wizardStep;
+            bool past = (i + 1) < _wizardStep;
+            dots[i].Width = active ? 8 : 6;
+            dots[i].Height = active ? 8 : 6;
+            dots[i].Fill = new SolidColorBrush(active ? AppleBlue : (past ? AppleGreen : AppleIdleBar));
+        }
+
+        if (_wizardStep == 5)
+        {
+            bool hasPipeMic = AudioDeviceManager.AreVbCableEndpointsNamedClearly() || _renderDevices.Any(d => d.IsVirtualCable);
+            WizReadySubText.Text = _targetTseEnrollment.IsEnrolled
+                ? (hasPipeMic ? "My Voice is locked in and PipeDown Microphone is ready for Discord." : "My Voice is locked in and ready to test.")
+                : "Setup complete. Enroll your voice on the Home screen anytime.";
+        }
+    }
+
+    private void RefreshWizardDriverCard()
+    {
+        bool hasCable = _renderDevices.Any(d => d.IsVirtualCable);
+        bool clearlyNamed = AudioDeviceManager.AreVbCableEndpointsNamedClearly();
+
+        if (hasCable && clearlyNamed)
+        {
+            WizDriverStatusTitle.Text = "PipeDown Microphone Ready";
+            WizDriverStatusSub.Text = $"Installed and clearly named as '{AudioDeviceManager.PipeDownMicName}' in Windows & Discord.";
+            WizInstallDriverBtn.Content = "Installed & Named ✔";
+            WizInstallDriverBtn.IsEnabled = false;
+            WizStep1NextBtn.Content = "Continue";
+        }
+        else if (hasCable)
+        {
+            WizDriverStatusTitle.Text = "Rename Virtual Audio Cable Devices";
+            WizDriverStatusSub.Text = "VB-Audio Virtual Cable is already installed! Click below once (1 UAC prompt) so it shows up cleanly as 'PipeDown Microphone'.";
+            WizInstallDriverBtn.Content = "Rename to PipeDown Microphone";
+            WizInstallDriverBtn.IsEnabled = true;
+            WizStep1NextBtn.Content = "Continue";
+        }
+        else
+        {
+            WizDriverStatusTitle.Text = "Install PipeDown Microphone";
+            WizDriverStatusSub.Text = VbCableInstaller.HasBundledDriverZip
+                ? "Includes the official signed VB-Audio Virtual Cable offline. Click below (1 UAC prompt) to install silently and name it 'PipeDown Microphone'."
+                : "Downloads the free signed VB-Audio Virtual Cable driver (1.3 MB) directly from vb-audio.com, verifies its signature, installs silently (1 UAC prompt), and names it 'PipeDown Microphone'.";
+            WizInstallDriverBtn.Content = "Install PipeDown Microphone";
+            WizInstallDriverBtn.IsEnabled = true;
+            WizStep1NextBtn.Content = "Skip for Now";
+        }
+    }
+
+    private async void WizInstallDriverBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInstallingVbCable) return;
+        _isInstallingVbCable = true;
+        WizInstallDriverBtn.IsEnabled = false;
+        WizDriverProgress.Visibility = Visibility.Visible;
+        try
+        {
+            bool hasCable = _renderDevices.Any(d => d.IsVirtualCable);
+            if (hasCable && !AudioDeviceManager.AreVbCableEndpointsNamedClearly())
+            {
+                WizDriverStatusSub.Text = "Waiting for Administrator permission to rename devices...";
+                var (_, msg) = await VbCableInstaller.RenameExistingVirtualDevicesElevatedAsync();
+                PopulateDevicesAndStartEngine();
+                WizDriverStatusSub.Text = msg;
+            }
+            else
+            {
+                var progress = new Progress<string>(msg => WizDriverStatusSub.Text = msg);
+                var (_, resultMsg) = await VbCableInstaller.DownloadAndInstallConfirmedAsync(progress);
+                PopulateDevicesAndStartEngine();
+                WizDriverStatusSub.Text = resultMsg;
+            }
+            RefreshWizardDriverCard();
+        }
+        finally
+        {
+            WizDriverProgress.Visibility = Visibility.Collapsed;
+            _isInstallingVbCable = false;
+        }
+    }
+
+    private void WizStep1NextBtn_Click(object sender, RoutedEventArgs e) => ShowWizardStep(2);
+    private void WizStep2NextBtn_Click(object sender, RoutedEventArgs e) => ShowWizardStep(3);
+    private void WizStep3NextBtn_Click(object sender, RoutedEventArgs e) => ShowWizardStep(4);
+    private void WizStep4NextBtn_Click(object sender, RoutedEventArgs e) => ShowWizardStep(5);
+    private void WizSkipBlockedBtn_Click(object sender, RoutedEventArgs e) => ShowWizardStep(5);
+    private void WizBackBtn_Click(object sender, RoutedEventArgs e) => ShowWizardStep(_wizardStep - 1);
+    private void SkipOnboardingBtn_Click(object sender, RoutedEventArgs e) => CloseOnboardingWizard(markCompleted: true);
+    private void WizFinishBtn_Click(object sender, RoutedEventArgs e) => CloseOnboardingWizard(markCompleted: true);
+
+    private void WizFinishAndTestBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CloseOnboardingWizard(markCompleted: true);
+        TestVoiceSheet.Visibility = Visibility.Visible;
+    }
+
+    private void ShuffleTargetPromptBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _targetPromptIndex = (_targetPromptIndex + 1) % TargetReadAloudPrompts.Length;
+        WizTargetPromptText.Text = TargetReadAloudPrompts[_targetPromptIndex];
+    }
+
+    private void ShuffleBlockedPromptBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _blockedPromptIndex = (_blockedPromptIndex + 1) % BlockedReadAloudPrompts.Length;
+        WizBlockedPromptText.Text = BlockedReadAloudPrompts[_blockedPromptIndex];
+    }
+
+    private void WizRecordTargetBtn_Click(object sender, RoutedEventArgs e)
+    {
+        WizTargetDoneBanner.Visibility = Visibility.Collapsed;
+        WizTargetProgressBar.Value = 0;
+        WizTargetTimeText.Text = "0.0s / 15s";
+        WizTargetStatusLabel.Text = "Listening to your voice...";
+        WizRecordTargetBtn.Content = "Restart Recording";
+        WizFinishTargetEarlyBtn.IsEnabled = false;
+        _audioEngine.Processor.StartVoiceEnrollmentRecording(EnrollmentRole.TargetKeep, 15f);
+    }
+
+    private void WizFinishTargetEarlyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_audioEngine.Processor.IsRecordingEnrollment && _audioEngine.Processor.EnrollmentElapsedSeconds >= 6.0f)
+        {
+            CompleteVoiceEnrollment();
+        }
+    }
+
+    private void WizRecordBlockedBtn_Click(object sender, RoutedEventArgs e)
+    {
+        WizBlockedDoneBanner.Visibility = Visibility.Collapsed;
+        WizBlockedProgressBar.Value = 0;
+        WizBlockedTimeText.Text = "0.0s / 15s";
+        WizBlockedStatusLabel.Text = "Capturing room voice...";
+        WizRecordBlockedBtn.Content = "Restart Recording";
+        WizFinishBlockedEarlyBtn.IsEnabled = false;
+        _audioEngine.Processor.StartVoiceEnrollmentRecording(EnrollmentRole.BlockedMute, 15f);
+    }
+
+    private void WizFinishBlockedEarlyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_audioEngine.Processor.IsRecordingEnrollment && _audioEngine.Processor.EnrollmentElapsedSeconds >= 6.0f)
+        {
+            CompleteVoiceEnrollment();
+        }
+    }
+
+    private async void RenameCableDevicesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        RenameCableDevicesBtn.IsEnabled = false;
+        try
+        {
+            var (_, msg) = await VbCableInstaller.RenameExistingVirtualDevicesElevatedAsync();
+            PopulateDevicesAndStartEngine();
+            ShowDarkDialog("Virtual Audio Device Names", msg, "OK");
+        }
+        finally
+        {
+            RenameCableDevicesBtn.IsEnabled = true;
+        }
+    }
+
+    private void ResetTargetEnrollmentBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_targetTseEnrollment.IsEnrolled) return;
+
+        ShowDarkDialog(
+            "Clear Your Voice Profile?",
+            "This removes your enrolled target voiceprint (target_tse_profile.bin & target_embedding.bin). You can re-enroll anytime in 14 seconds.",
+            "Clear Profile",
+            onPrimary: () =>
+            {
+                _audioEngine.Processor.ResetTargetEnrollment();
+                _targetTseEnrollment = new NeuralVoiceEnrollment();
+                _targetEmbedding = new SpeakerEmbeddingProfile();
+                AppStorage.DeleteTargetVoiceFiles();
+                RefreshEnrollmentSummaries();
+                UpdateMasterPowerVisuals();
+            },
+            secondaryText: "Cancel");
+    }
+
+    private void ResetBlockedEnrollmentBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_blockedEmbedding.IsEnrolled) return;
+
+        ShowDarkDialog(
+            "Clear Blocked Voice Profile?",
+            "This deletes blocked_embedding.bin and disables the negative speaker clamp until re-enrolled.",
+            "Clear Blocklist",
+            onPrimary: () =>
+            {
+                _audioEngine.Processor.ResetBlockedVoiceEnrollment();
+                _blockedEmbedding = new SpeakerEmbeddingProfile();
+                AppStorage.DeleteBlockedVoiceFile();
+                RefreshEnrollmentSummaries();
+                UpdateMasterPowerVisuals();
+            },
+            secondaryText: "Cancel");
+    }
+
+    // --- Self-Monitoring & 10-Second Voice Check Sheet ---
+
+    private void OpenTestSheetBtn_Click(object sender, RoutedEventArgs e)
+    {
+        TestVoiceSheet.Visibility = Visibility.Visible;
+    }
+
+    private void CloseTestSheetBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _audioEngine.StopClipPlayback();
+        TestVoiceSheet.Visibility = Visibility.Collapsed;
+    }
+
+    private void MonitorToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _audioEngine.StopClipPlayback();
+        _audioEngine.MonitorEnabled = !_audioEngine.MonitorEnabled;
+        SyncMonitorButtonsVisual();
+    }
+
+    private void SyncMonitorButtonsVisual()
+    {
+        if (_audioEngine.MonitorEnabled)
+        {
+            MonitorToggleLabel.Text = "Monitoring";
+            MonitorToggleBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, 48, 209, 88));
+            MonitorToggleBtn.Foreground = new SolidColorBrush(AppleGreen);
+            MonitorToggleBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(90, 48, 209, 88));
+        }
+        else
+        {
+            MonitorToggleLabel.Text = "Monitor";
+            MonitorToggleBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
+            MonitorToggleBtn.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 245, 247));
+            MonitorToggleBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
+        }
+    }
+
+    private void RecordAbBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_audioEngine.Processor.IsRecordingAbTest) return;
+        _audioEngine.MonitorEnabled = false;
+        SyncMonitorButtonsVisual();
+        _audioEngine.StopClipPlayback();
+        PlayRawBtn.IsEnabled = false;
+        PlayCleanBtn.IsEnabled = false;
+        ResetPlaybackButtonHighlights();
+
+        AbProgressBar.Value = 0;
+        AbTimeText.Text = "0.0s / 10s";
+        _audioEngine.Processor.StartAbTestRecording(10f);
+        RecordAbBtn.Content = "Recording (10s)...";
+    }
+
+    private void PlayRawBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var (raw, _) = _audioEngine.Processor.GetAbTestBuffers();
+        if (raw == null) return;
+        _audioEngine.MonitorEnabled = false;
+        SyncMonitorButtonsVisual();
+        HighlightPlaybackButton(isRaw: true);
+        AbStatusText.Text = "Playing Raw Mic...";
+        _audioEngine.PlayClipToMonitor(raw);
+    }
+
+    private void PlayCleanBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var (_, clean) = _audioEngine.Processor.GetAbTestBuffers();
+        if (clean == null) return;
+        _audioEngine.MonitorEnabled = false;
+        SyncMonitorButtonsVisual();
+        HighlightPlaybackButton(isRaw: false);
+        AbStatusText.Text = "Playing PipeDown Isolated...";
+        _audioEngine.PlayClipToMonitor(clean);
+    }
+
+    private void ResetPlaybackButtonHighlights()
+    {
+        var defBg = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
+        PlayRawBtn.Background = defBg;
+        PlayCleanBtn.Background = defBg;
+    }
+
+    private void HighlightPlaybackButton(bool isRaw)
+    {
+        ResetPlaybackButtonHighlights();
+        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(55, 10, 132, 255));
+        if (isRaw) PlayRawBtn.Background = activeBg;
+        else PlayCleanBtn.Background = activeBg;
+    }
+
+    // --- Non-Intrusive VB-Cable Setup Sheet ---
+
+    private void OpenCableWizardBtn_Click(object sender, RoutedEventArgs e) => OpenCableModalAndRefreshStatus();
+
+    private void OpenCableModalAndRefreshStatus()
+    {
+        bool hasCable = _renderDevices.Any(d => d.IsVirtualCable);
+        bool clearlyNamed = AudioDeviceManager.AreVbCableEndpointsNamedClearly();
+        VbInstallBox.BorderBrush = new SolidColorBrush(hasCable
+            ? System.Windows.Media.Color.FromArgb(100, 48, 209, 88)
+            : System.Windows.Media.Color.FromArgb(30, 255, 255, 255));
+        VbStepHeaderText.Text = hasCable
+            ? (clearlyNamed ? "Step 1: PipeDown Microphone Active" : "Step 1: VB-Cable Detected")
+            : "Step 1: Install PipeDown Virtual Microphone";
+        VbInstallStatusText.Text = hasCable
+            ? (clearlyNamed ? $"Installed and active as '{AudioDeviceManager.PipeDownMicName}'." : "VB-Cable is installed. Use 'Rename' in Routing to label it as PipeDown Microphone.")
+            : (VbCableInstaller.HasBundledDriverZip
+                ? "Includes the official Authenticode-signed VB-Cable package offline. Click below to install silently and label it 'PipeDown Microphone'."
+                : "Click below to download the Authenticode-signed VB-Cable package from download.vb-audio.com and label it 'PipeDown Microphone'.");
+        CableModal.Visibility = Visibility.Visible;
+    }
+
+    private void CloseCableModalBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.HasCompletedSetupGuide = true;
+        SaveSettingsOnly();
+        CableModal.Visibility = Visibility.Collapsed;
+    }
+
+    private void AutoInstallVbBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInstallingVbCable) return;
+
+        string sourceNote = VbCableInstaller.HasBundledDriverZip
+            ? "extract the bundled official VB-Audio Virtual Cable driver"
+            : "download VBCABLE_Driver_Pack.zip strictly from https://download.vb-audio.com/";
+
+        ShowDarkDialog(
+            "Install PipeDown Virtual Microphone?",
+            $"PipeDown will {sourceNote}, verify VB-Audio's digital signature, install the driver, and rename it to 'PipeDown Microphone' (1 Windows UAC prompt). Proceed?",
+            "Install",
+            onPrimary: () => _ = RunConfirmedVbCableInstallAsync(),
+            secondaryText: "Cancel");
+    }
+
+    private async Task RunConfirmedVbCableInstallAsync()
+    {
+        if (_isInstallingVbCable) return;
+        _isInstallingVbCable = true;
+        AutoInstallVbBtn.IsEnabled = false;
+        VbInstallProgressBar.Visibility = Visibility.Visible;
+        try
+        {
+            var progress = new Progress<string>(msg => VbInstallStatusText.Text = msg);
+            var (_, resultMsg) = await VbCableInstaller.DownloadAndInstallConfirmedAsync(progress);
+            VbInstallStatusText.Text = resultMsg;
+            PopulateDevicesAndStartEngine();
+            if (_renderDevices.Any(d => d.IsVirtualCable))
+            {
+                _settings.HasCompletedSetupGuide = true;
+                SaveSettingsOnly();
+            }
+        }
+        finally
+        {
+            VbInstallProgressBar.Visibility = Visibility.Collapsed;
+            AutoInstallVbBtn.IsEnabled = true;
+            _isInstallingVbCable = false;
+        }
+    }
+
+    private void ApplyWindowsDefaultsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        PopulateDevicesAndStartEngine();
+        ActivateVirtualMicInWindowsSafe();
+        VbInstallStatusText.Text = $"Windows Default & Comms Mic routed to {AudioDeviceManager.PipeDownMicName} (physical mic saved in last_mic_state.json).";
+    }
+
+    private void RestoreRealMicDefaultBtn_Click(object sender, RoutedEventArgs e)
+    {
+        RestoreRealMicInWindowsSafe();
+        VbInstallStatusText.Text = "Physical microphone restored as Windows Default & Comms Mic (crash journal cleared).";
+    }
+
+    private void OpenWinSoundBtn_Click(object sender, RoutedEventArgs e) => VbCableInstaller.OpenWindowsSoundSettings();
+    private void OpenVbWebsiteBtn_Click(object sender, RoutedEventArgs e) => VbCableInstaller.OpenOfficialWebsite();
+}

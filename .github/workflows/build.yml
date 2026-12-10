@@ -1,0 +1,44 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore PipeDown.csproj
+
+      - name: Build Release x64 (warnings as errors)
+        run: dotnet build PipeDown.csproj -c Release --no-restore -warnaserror
+
+      - name: Publish self-contained win-x64 payload
+        run: dotnet publish PipeDown.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o publish_out
+
+      - name: Verify no third-party driver binaries in repo or publish output
+        shell: pwsh
+        run: |
+          if (Test-Path "Drivers") {
+            throw "Unexpected Drivers directory present in repository!"
+          }
+          if (Test-Path "publish_out/Drivers") {
+            throw "Unexpected Drivers directory present in publish_out!"
+          }
+          if (-not (Test-Path "publish_out/PipeDown.exe")) {
+            throw "Published PipeDown.exe was not found!"
+          }
+          Write-Host "Clean public CI build & packaging policy check passed."
