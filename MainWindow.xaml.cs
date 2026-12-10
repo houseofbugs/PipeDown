@@ -71,6 +71,7 @@ public partial class MainWindow : Window
     private Forms.ToolStripMenuItem? _trayPresetSelectiveItem;
     private Forms.ToolStripMenuItem? _trayPresetMuzzleItem;
     private Forms.ToolStripMenuItem? _trayBlockedClampItem;
+    private Forms.ToolStripMenuItem? _trayWhisperItem;
     private Forms.ToolStripMenuItem? _trayMicMenu;
     private Forms.ToolStripMenuItem? _trayUpdateItem;
     private Forms.ToolStripMenuItem? _trayExitItem;
@@ -341,7 +342,11 @@ public partial class MainWindow : Window
         SettingsProviderCombo.SelectedIndex = _settings.DeviceMode == InferenceDeviceMode.DirectMlGpu ? 0 : 1;
         SettingsGamingBufferCheck.IsChecked = _settings.GamingBufferMode;
         SettingsAutoFailoverCheck.IsChecked = _settings.AutoGpuFailover;
+        SettingsEcoIdleCheck.IsChecked = _settings.EcoIdleGpuSleep;
         SettingsAutoUpdateCheck.IsChecked = _settings.AutoCheckUpdates;
+        SettingsWhisperCheck.IsChecked = _settings.WhisperBoostEnabled;
+        SettingsScreamTamerCheck.IsChecked = _settings.ClutchScreamTamer;
+        SettingsClickShaverCheck.IsChecked = _settings.KeyboardClickShaver;
         SettingsAutostartCheck.IsChecked = _settings.StartWithWindows;
         SettingsAutoSwitchMicCheck.IsChecked = _settings.AutoSwitchWindowsMic;
         SettingsOsdOverlayCheck.IsChecked = _settings.ShowHotkeyOsdOverlay;
@@ -394,11 +399,14 @@ public partial class MainWindow : Window
     private void RefreshProviderStatusText()
     {
         bool autoFallback = _audioEngine.Processor.IsAutoGpuFallbackActive;
+        bool ecoSleeping = _audioEngine.Processor.TseEngine.IsEcoSleeping;
         string tseProvider = autoFallback
             ? "CPU (Auto-Fallback)"
             : _audioEngine.Processor.TseEngine.ActiveProvider;
         float infMs = _audioEngine.Processor.Telemetry.InferenceMs;
-        string infStr = infMs > 0.05f ? $" · {infMs:F1} ms" : "";
+        string infStr = ecoSleeping
+            ? " · Eco Sleep (0W)"
+            : (infMs > 0.05f ? $" · {infMs:F1} ms" : "");
         LblProviderActiveStatus.Text = $"TSE: {tseProvider}{infStr}  ·  CAM++: {_audioEngine.Processor.CamEncoder.ActiveProvider}";
         ReturnToGpuBtn.Visibility = autoFallback ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -456,6 +464,50 @@ public partial class MainWindow : Window
     {
         if (_suppressUiEvents) return;
         _settings.AutoGpuFailover = SettingsAutoFailoverCheck.IsChecked == true;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SaveSettingsOnly();
+    }
+
+    private void SettingsEcoIdleCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.EcoIdleGpuSleep = SettingsEcoIdleCheck.IsChecked == true;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        RefreshProviderStatusText();
+        SaveSettingsOnly();
+    }
+
+    private void WhisperToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetWhisperBoostState(!_settings.WhisperBoostEnabled);
+    }
+
+    private void SettingsWhisperCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        SetWhisperBoostState(SettingsWhisperCheck.IsChecked == true);
+    }
+
+    private void SetWhisperBoostState(bool enabled)
+    {
+        _settings.WhisperBoostEnabled = enabled;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SyncUiFromSettings();
+        SaveSettingsOnly();
+    }
+
+    private void SettingsScreamTamerCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.ClutchScreamTamer = SettingsScreamTamerCheck.IsChecked == true;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SaveSettingsOnly();
+    }
+
+    private void SettingsClickShaverCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _settings.KeyboardClickShaver = SettingsClickShaverCheck.IsChecked == true;
         _audioEngine.Processor.UpdateSettings(_settings);
         SaveSettingsOnly();
     }
@@ -857,6 +909,16 @@ public partial class MainWindow : Window
             SaveSettingsOnly();
         });
 
+        _trayWhisperItem = new Forms.ToolStripMenuItem("Late-Night Whisper Boost") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
+        _trayWhisperItem.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            SetWhisperBoostState(!_settings.WhisperBoostEnabled);
+            ShowHotkeyOsdIfEnabled(
+                "",
+                _settings.WhisperBoostEnabled ? "Whisper Boost — Active" : "Whisper Boost — Off",
+                _settings.WhisperBoostEnabled ? AppleBlue : AppleMuted);
+        });
+
         _trayMicMenu = new Forms.ToolStripMenuItem("Microphone") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
         if (_trayMicMenu.DropDown is Forms.ToolStripDropDownMenu subDrop)
         {
@@ -888,6 +950,7 @@ public partial class MainWindow : Window
         menu.Items.Add(_trayPresetMuzzleItem);
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(_trayBlockedClampItem);
+        menu.Items.Add(_trayWhisperItem);
         menu.Items.Add(_trayMicMenu);
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(_trayUpdateItem);
@@ -948,6 +1011,10 @@ public partial class MainWindow : Window
         {
             _trayBlockedClampItem.Enabled = _blockedEmbedding.IsEnrolled;
             _trayBlockedClampItem.Checked = _blockedEmbedding.IsEnrolled && _settings.BlockedVoiceEnabled;
+        }
+        if (_trayWhisperItem != null)
+        {
+            _trayWhisperItem.Checked = _settings.WhisperBoostEnabled;
         }
     }
 
@@ -1094,7 +1161,11 @@ public partial class MainWindow : Window
             SettingsOsdOverlayCheck.IsChecked = _settings.ShowHotkeyOsdOverlay;
             SettingsGamingBufferCheck.IsChecked = _settings.GamingBufferMode;
             SettingsAutoFailoverCheck.IsChecked = _settings.AutoGpuFailover;
+            SettingsEcoIdleCheck.IsChecked = _settings.EcoIdleGpuSleep;
             SettingsAutoUpdateCheck.IsChecked = _settings.AutoCheckUpdates;
+            SettingsWhisperCheck.IsChecked = _settings.WhisperBoostEnabled;
+            SettingsScreamTamerCheck.IsChecked = _settings.ClutchScreamTamer;
+            SettingsClickShaverCheck.IsChecked = _settings.KeyboardClickShaver;
             SettingsProviderCombo.SelectedIndex = _settings.DeviceMode == InferenceDeviceMode.DirectMlGpu ? 0 : 1;
 
             PresetMuzzleRadio.IsChecked = _settings.ActivePreset == IsolationPreset.FullMuzzle;
@@ -1109,6 +1180,7 @@ public partial class MainWindow : Window
             UpdateSliderLabels();
             UpdatePresetExplanation();
             UpdateMasterPowerVisuals();
+            SyncWhisperButtonVisual();
             UpdateTrayVisualState();
         }
         finally
@@ -2258,6 +2330,22 @@ public partial class MainWindow : Window
         _audioEngine.StopClipPlayback();
         _audioEngine.MonitorEnabled = !_audioEngine.MonitorEnabled;
         SyncMonitorButtonsVisual();
+    }
+
+    private void SyncWhisperButtonVisual()
+    {
+        if (_settings.WhisperBoostEnabled)
+        {
+            WhisperToggleBtn.Background = BadgeBgBlue;
+            WhisperToggleBtn.Foreground = BrushBlue;
+            WhisperToggleBtn.BorderBrush = BadgeBorderBlue;
+        }
+        else
+        {
+            WhisperToggleBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
+            WhisperToggleBtn.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 245, 247));
+            WhisperToggleBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
+        }
     }
 
     private void SyncMonitorButtonsVisual()

@@ -14,14 +14,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("PipeDown Setup")]
 [assembly: AssemblyProduct("PipeDown")]
 [assembly: AssemblyDescription("PipeDown Offline Self-Contained Windows x64 Installer")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 namespace PipeDownSetup
 {
     internal static class Program
     {
-        public const string AppVersion = "1.1.1";
+        public const string AppVersion = "1.1.2";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();

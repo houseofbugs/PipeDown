@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.1-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.1" />
+    <img src="https://img.shields.io/badge/Release-v1.1.2-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.2" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -24,9 +24,9 @@
 
 ---
 
-## Download PipeDown v1.1.1
+## Download PipeDown v1.1.2
 
-**[Download Latest Release (`v1.1.1`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.1.2`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |
@@ -60,9 +60,14 @@ PipeDown launches a **5-step Onboarding Wizard** automatically on first run (and
 
 ## Key Capabilities
 
-- **27M-Parameter `VoxLock v2 FP16` + Gaming Anti-Stutter Engine:**
+- **27M-Parameter `VoxLock v2 FP16` + Gaming Anti-Stutter & Zero-Watt Eco Idle:**
   - Runs on a dedicated **High-Priority DX12 Async Compute DirectML queue** so 100%-load 3D games don't starve voice processing, with WASAPI I/O decoupled onto a Windows MMCSS **`Pro Audio`** thread.
+  - **Zero-Watt Eco Idle (10s):** Pauses GPU dispatches after 10 seconds of room silence so your GPU drops to deep `P8` idle power (`0%` load) when running 24/7 in the tray, waking instantaneously via a `32 ms` pre-roll buffer with zero clipped first syllables.
   - Includes a toggleable **Smart Gaming Buffer** (`~85 ms` shock-absorber vs `~55 ms` Low-Latency), **Automatic GPU→CPU (AVX2) Failover** on extreme shader spikes, and **automatic idle return to GPU** once game load clears.
+- **Gamer Voice Guard (Whisper Boost, Clutch Scream Ear-Saver & Click Shaver):**
+  - **Late-Night Whisper Boost:** 1-click **`Whisper`** pill on the Home footer & System Tray smoothly lifts quiet `-42 dBFS` late-night whispers up to clear Discord volume (`+20.5 dB` speech-gated lift + `2.65 kHz` articulation boost) without pumping room noise.
+  - **Clutch Scream Ear-Saver:** Fast `1.4 ms` shout limiter + dynamic `3 kHz` harshness ducking keeps hype callouts clear without blowing out teammates' ears or clipping `0 dBFS`.
+  - **Keyboard & Mouse Click Shaver:** `3 ms`-lookahead transient de-clicker shaves sharp mechanical switch clacks riding inside your own active speech.
 - **Multi-Voice / Multi-Tone Blocklist & Smart Auto-Calibration:**
   - **My Voice (Keep):** Ensembles a dynamic vocal-range mosaic (quiet, normal, and loud callouts) into `VoxLock v2` + `WeSpeaker CAM++` (`512-dim`) with live mic-mute & level coaching during the 6–15s read-aloud recording.
   - **Blocked Voice (Mute — up to 4 slots):** Use **`+ Add`** to arm multiple vocal tones (casual speech + loud yelling) or up to 4 nearby speakers, clamping single-talk interference via a `16 ms`-lookahead half-cosine envelope (`5 ms` attack, `80 ms` release) to pure IEEE `0.0f` silence.

@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.2 — Zero-Watt Eco Idle GPU Sleep, Late-Night Whisper Boost, Clutch Scream Ear-Saver & Click Shaver
+
+- **Zero-Watt "Eco Idle" GPU Sleep (10s):**
+  - Automatically pauses DirectML GPU ONNX dispatches after **10 seconds** of continuous room silence (`< -53 dBFS`, or `< -58.5 dBFS` when Whisper Boost is active) so GPUs can drop into their lowest `P8` idle power state (`0W` extra draw) when PipeDown runs 24/7 in the system tray.
+  - Maintains a rolling `32 ms` pre-roll buffer that re-primes the STFT overlap window and 6-layer BSRNN LSTM instantaneously on the first syllable with zero clipped consonants (toggleable in **Settings → System**).
+- **Late-Night Whisper Boost (1-Click Home & Tray Pill):**
+  - Quick **`Whisper`** toggle on the Home footer bar, System Tray menu, and **Settings → Sound** lowers speech detection floors, adds a `+2.8 dB @ 2.65 kHz` whisper articulation presence bell, and smoothly lifts quiet `-42 dBFS` whispers up by up to `+20.5 dB` without pumping background hiss.
+- **Clutch Scream Ear-Saver (Dynamic Shout Limiter):**
+  - Fast `1.4 ms`-attack / `85 ms`-release `4.5:1` shout rider above `-9.5 dBFS` combined with dynamic `2.4–4.5 kHz` harshness ducking and a `-1.15 dBFS` true-peak soft ceiling so excited callouts never clip or blast teammates' ears (ON by default in **Settings → Sound**).
+- **Mechanical Keyboard & Mouse Click Shaver:**
+  - Zero-allocation `3.0 ms`-lookahead 2nd-difference transient de-clicker (`KeyboardClickShaver`) surgically shaves sub-4 ms mechanical switch impulses (`> 2.4 kHz`) riding inside active speech while leaving underlying vocal formants untouched (ON by default in **Settings → Sound**).
+
 ## v1.1.1 — Multi-Voice Blocklist, Vocal-Range Ensemble, Auto-Calibration, Live Mic Coach & Profile Backup
 
 - **Dynamic Vocal-Range Enrollment Ensemble (`VoxLock v2`):**

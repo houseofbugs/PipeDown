@@ -265,8 +265,8 @@ public sealed class CamPlusPlusEncoder : IDisposable
             float rms = MathF.Sqrt((float)(sumSq / LiveWindowSamples16k));
             float rmsDb = 20f * MathF.Log10(rms + 1e-7f);
 
-            // Below -51 dBFS is quiet room ambient floor -> decay similarity cleanly to zero
-            if (rmsDb < -51f || peak < 0.0035f)
+            // Below -57 dBFS is quiet room ambient floor (lowered from -51 dBFS so late-night whispers still score cleanly)
+            if (rmsDb < -57f || peak < 0.0018f)
             {
                 _liveTargetSimilarity *= 0.60f;
                 _liveBlockedSimilarity *= 0.60f;

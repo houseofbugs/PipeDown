@@ -67,7 +67,8 @@ public sealed class DualSpeakerGate
         float targetSensitivityThresh,
         float blockedRejectThresh,
         float postTseDb,
-        float targetTsePresenceRatio)
+        float targetTsePresenceRatio,
+        bool whisperMode = false)
     {
         if (!filterActive)
         {
@@ -89,8 +90,12 @@ public sealed class DualSpeakerGate
         }
 
         // Determine active speech flags combining CAM++ cosine similarity + TSE vocal energy presence
-        bool camTargetMatch = sTarget >= targetSensitivityThresh;
-        bool tseTargetFallback = sTarget <= 0.001f && postTseDb > -44f && targetTsePresenceRatio > 0.34f;
+        float effTargetThresh = whisperMode ? targetSensitivityThresh * 0.86f : targetSensitivityThresh;
+        float tseFallbackDb = whisperMode ? -55f : -44f;
+        float holdFloorDb = whisperMode ? -61f : -52f;
+
+        bool camTargetMatch = sTarget >= effTargetThresh;
+        bool tseTargetFallback = sTarget <= 0.001f && postTseDb > tseFallbackDb && targetTsePresenceRatio > (whisperMode ? 0.26f : 0.34f);
         if (camTargetMatch || tseTargetFallback)
         {
             _targetHoldCounter = TargetHoldHops;
@@ -110,7 +115,7 @@ public sealed class DualSpeakerGate
             _blockedHoldCounter--;
         }
 
-        bool targetActive = camTargetMatch || tseTargetFallback || (_targetHoldCounter > 0 && postTseDb > -52f);
+        bool targetActive = camTargetMatch || tseTargetFallback || (_targetHoldCounter > 0 && postTseDb > holdFloorDb);
         bool blockedActive = blockedVoiceEnabled && (blockedMatchNow || _blockedHoldCounter > 0);
 
         // Decide gate clamp vs preservation + >7.5 kHz air ducking

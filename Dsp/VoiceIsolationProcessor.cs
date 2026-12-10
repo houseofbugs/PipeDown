@@ -29,6 +29,7 @@ public struct RealtimeTelemetry
     public float LatencyMs;
     public float InferenceMs;
     public bool IsAutoGpuFallbackActive;
+    public bool IsEcoSleeping;
 }
 
 /// <summary>
@@ -49,6 +50,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
     private readonly DualSpeakerGate _dualGate = new();
     private readonly RnNoiseAiFilter _rnNoise = new();
     private readonly StudioVoiceLeveler _voiceLeveler = new();
+    private readonly KeyboardClickShaver _clickShaver = new();
 
     private MicrophoneType _cachedHpMicType = (MicrophoneType)(-1);
     private float _hpB0, _hpB1, _hpB2, _hpA1, _hpA2;
@@ -470,19 +472,25 @@ public sealed class VoiceIsolationProcessor : IDisposable
         _rmsRingPos = (_rmsRingPos + 1) & (_delayedInputRmsRing.Length - 1);
         float alignedInDb = 20f * MathF.Log10(alignedInRms + 1e-7f);
 
+        Span<float> cleanIn = stackalloc float[HopSize];
+        _inHop.AsSpan().CopyTo(cleanIn);
+        _clickShaver.ProcessInPlace(cleanIn, active && settings.KeyboardClickShaver);
+
         Span<float> stage1 = stackalloc float[HopSize];
         Span<float> stage2 = stackalloc float[HopSize];
 
-        // Stage 1: VoxLock v2 FP16 Target-Speaker Extraction + CAM++ 16 kHz tap + >7.5 kHz air ducking
+        // Stage 1: VoxLock v2 FP16 Target-Speaker Extraction + CAM++ 16 kHz tap + >7.5 kHz air ducking + Zero-Watt Eco Sleep
         if (tseRunning)
         {
             _tseEngine.Process48k(
-                _inHop,
+                cleanIn,
                 stage1,
                 settings.NeuralVoiceIsolation,
                 settings.UseHardMaxMask,
                 _dualGate.CurrentAirDuckFactor,
-                _camEncoder);
+                _camEncoder,
+                settings.EcoIdleGpuSleep,
+                settings.WhisperBoostEnabled);
 
             if (settings.AutoGpuFailover &&
                 _tseEngine.IsRunningOnDirectMl &&
@@ -546,7 +554,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
         }
         else
         {
-            _tseEngine.Process48k(_inHop, stage1, 0f, false, 1f, _camEncoder);
+            _tseEngine.Process48k(cleanIn, stage1, 0f, false, 1f, _camEncoder, ecoIdleEnabled: false, whisperMode: settings.WhisperBoostEnabled);
         }
 
         // Stage 2: Optional Secondary Xiph RNNoise v0.2 Post-Filter (Full Muzzle mode)
@@ -578,7 +586,8 @@ public sealed class VoiceIsolationProcessor : IDisposable
             settings.TargetVoiceSensitivity,
             settings.BlockedVoiceThreshold,
             preGateDb,
-            _tseEngine.LastTargetSpeechRatio);
+            _tseEngine.LastTargetSpeechRatio,
+            settings.WhisperBoostEnabled);
 
         float sumSqPostGate = 0f;
         for (int i = 0; i < HopSize; i++)
@@ -594,10 +603,11 @@ public sealed class VoiceIsolationProcessor : IDisposable
         }
         else
         {
+            float silenceGateDb = settings.WhisperBoostEnabled ? -56f : -45f;
             float targetSilenceGain = 1.0f;
-            if (active && settings.SilenceCleanup > 0.02f && postGateDb < -45f)
+            if (active && settings.SilenceCleanup > 0.02f && postGateDb < silenceGateDb)
             {
-                float below = Math.Clamp((-45f - postGateDb) / 11f, 0f, 1f);
+                float below = Math.Clamp((silenceGateDb - postGateDb) / 11f, 0f, 1f);
                 targetSilenceGain = 1.0f - below * 0.96f * settings.SilenceCleanup;
             }
 
@@ -608,12 +618,20 @@ public sealed class VoiceIsolationProcessor : IDisposable
                 stage2[i] *= _softSilenceGain * makeupLinear;
             }
 
-            // Stage 5: Studio Broadcast Voice Leveler + Capsule EQ
-            bool userSpeakingNow = postGateDb > -46f &&
+            // Stage 5: Studio Broadcast Voice Leveler + Whisper Boost + Clutch Scream Ear-Saver
+            float activeSpeechFloorDb = settings.WhisperBoostEnabled ? -57f : -46f;
+            bool userSpeakingNow = postGateDb > activeSpeechFloorDb &&
                                    (_dualGate.CurrentStatus is LiveSpeakerStatus.TargetSpeaking or LiveSpeakerStatus.BothSpeaking);
             if (active)
             {
-                _voiceLeveler.ProcessHop(stage2, userSpeakingNow, settings.VoiceSmoothingAgc, settings.StudioTonePolish, settings.MicType);
+                _voiceLeveler.ProcessHop(
+                    stage2,
+                    userSpeakingNow,
+                    settings.VoiceSmoothingAgc,
+                    settings.StudioTonePolish,
+                    settings.MicType,
+                    settings.WhisperBoostEnabled,
+                    settings.ClutchScreamTamer);
             }
         }
 
@@ -698,9 +716,10 @@ public sealed class VoiceIsolationProcessor : IDisposable
             IsNeuralTseActive = tseRunning,
             IsRnNoiseActive = rnRunning,
             CpuUsagePercent = cpuLoadPercent,
-            LatencyMs = baseLatencyMs + (tseRunning ? 32f : 0f) + 16f + (rnRunning ? 10f : 0f),
+            LatencyMs = baseLatencyMs + (tseRunning ? 32f : 0f) + 19f + (rnRunning ? 10f : 0f),
             InferenceMs = _tseEngine.AvgStepInferenceMs,
-            IsAutoGpuFallbackActive = IsAutoGpuFallbackActive
+            IsAutoGpuFallbackActive = IsAutoGpuFallbackActive,
+            IsEcoSleeping = _tseEngine.IsEcoSleeping
         };
     }
 

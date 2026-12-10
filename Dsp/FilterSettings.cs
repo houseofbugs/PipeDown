@@ -81,10 +81,16 @@ public sealed class FilterSettings
     public string HotkeyPresetPoliteNod { get; set; } = "";
     public bool ShowHotkeyOsdOverlay { get; set; } = true;
 
-    // --- Gaming Anti-Stutter & Auto-Updates ---
+    // --- Gaming Anti-Stutter, Eco Idle & Auto-Updates ---
     public bool GamingBufferMode { get; set; } = true;
     public bool AutoGpuFailover { get; set; } = true;
+    public bool EcoIdleGpuSleep { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
+
+    // --- Gamer Voice Guards (Whisper Boost, Scream Tamer, Click Shaver) ---
+    public bool WhisperBoostEnabled { get; set; } = false;
+    public bool ClutchScreamTamer { get; set; } = true;
+    public bool KeyboardClickShaver { get; set; } = true;
 
     public void ApplyPreset(IsolationPreset preset)
     {

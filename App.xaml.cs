@@ -440,6 +440,74 @@ public partial class App : System.Windows.Application
                 return 10;
             }
 
+            // 6. Verify KeyboardClickShaver, Late-Night Whisper Boost, Clutch Scream Ear-Saver & 10s Zero-Watt Eco Idle GPU Sleep
+            var shaver = new KeyboardClickShaver();
+            float[] voiceWithClick = new float[2048];
+            for (int i = 0; i < voiceWithClick.Length; i++)
+                voiceWithClick[i] = 0.16f * MathF.Sin(2.0f * MathF.PI * 220.0f * i / 48000.0f);
+            // Inject sharp 0.6 ms alternating high-frequency mechanical switch impulse mid-syllable
+            for (int k = 0; k < 24; k++)
+                voiceWithClick[900 + k] += (k % 2 == 0 ? 0.68f : -0.68f);
+            float preClickPeak = voiceWithClick.Max(MathF.Abs);
+            shaver.ProcessInPlace(voiceWithClick, enabled: true);
+            // Drain 144-sample lookahead tail
+            float[] tailDrain = new float[KeyboardClickShaver.LookaheadSamples];
+            shaver.ProcessInPlace(tailDrain, enabled: true);
+            float postClickPeak = Math.Max(voiceWithClick.Max(MathF.Abs), tailDrain.Max(MathF.Abs));
+            Log($"[PipeDown Check] KeyboardClickShaver Peak Before={preClickPeak:F3} -> After={postClickPeak:F3}");
+            if (postClickPeak >= preClickPeak * 0.80f)
+            {
+                Log("[PipeDown Check] FAILED: KeyboardClickShaver did not attenuate mechanical switch impulse!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 11;
+            }
+
+            var leveler = new StudioVoiceLeveler();
+            float[] quietWhisper = new float[256];
+            for (int h = 0; h < 60; h++)
+            {
+                for (int i = 0; i < 256; i++)
+                    quietWhisper[i] = 0.008f * MathF.Sin(2.0f * MathF.PI * 320.0f * (h * 256 + i) / 48000.0f); // ~-42 dBFS whisper
+                leveler.ProcessHop(quietWhisper, isUserSpeakingActively: true, smoothingStrength: 0.58f, studioTonePolish: true, MicrophoneType.Headset, whisperBoost: true, clutchScreamTamer: true);
+            }
+            float liftedWhisperPeak = quietWhisper.Max(MathF.Abs);
+
+            float[] loudScream = new float[256];
+            for (int h = 0; h < 20; h++)
+            {
+                for (int i = 0; i < 256; i++)
+                    loudScream[i] = 0.98f * MathF.Sin(2.0f * MathF.PI * 3100.0f * (h * 256 + i) / 48000.0f); // 0 dBFS harsh 3.1 kHz scream
+                leveler.ProcessHop(loudScream, isUserSpeakingActively: true, smoothingStrength: 0.58f, studioTonePolish: true, MicrophoneType.Headset, whisperBoost: false, clutchScreamTamer: true);
+            }
+            float tamedScreamPeak = loudScream.Max(MathF.Abs);
+            Log($"[PipeDown Check] WhisperBoost Peak=0.008 -> {liftedWhisperPeak:F3} | ClutchScreamTamer Peak=0.980 -> {tamedScreamPeak:F3}");
+            if (liftedWhisperPeak < 0.025f || tamedScreamPeak > 0.88f)
+            {
+                Log("[PipeDown Check] FAILED: WhisperBoost or ClutchScreamTamer bounds check failed!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 12;
+            }
+
+            // Feed 10.3 seconds of silence to verify Zero-Watt Eco Idle GPU Sleep engages, then wakes instantaneously on speech!
+            cfg.EcoIdleGpuSleep = true;
+            proc.UpdateSettings(cfg);
+            float[] silenceHop = new float[256];
+            int hopsFor10Point3Sec = (int)(10.3 * 48000 / 256);
+            for (int h = 0; h < hopsFor10Point3Sec; h++)
+                proc.Process(silenceHop, outHop, 0.1f, 10f);
+            bool enteredEcoSleep = proc.TseEngine.IsEcoSleeping;
+
+            for (int h = 0; h < 12; h++)
+                proc.Process(targetSpeech48k.AsSpan(h * 256, 256), outHop, 0.2f, 10f);
+            bool wokeCleanly = !proc.TseEngine.IsEcoSleeping && !outHop.Any(float.IsNaN);
+            Log($"[PipeDown Check] Zero-Watt Eco Idle GPU Sleep (10s) Entered={enteredEcoSleep} | Pre-Roll Instant Wake={wokeCleanly}");
+            if (!enteredEcoSleep || !wokeCleanly)
+            {
+                Log("[PipeDown Check] FAILED: Zero-Watt Eco Idle GPU Sleep or pre-roll wake failed!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 13;
+            }
+
             Log("[PipeDown Check] ALL CHECKS PASSED!");
             File.WriteAllText(reportPath, log.ToString());
             return 0;

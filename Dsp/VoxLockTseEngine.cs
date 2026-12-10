@@ -60,6 +60,7 @@ public sealed class VoxLockTseEngine : IDisposable
     public const int Step48k = Step16k * 3;                 // 1536 samples = 32 ms at 48 kHz
     public const int Hop48k = Hop16k * 3;                   // 384 samples at 48 kHz
     public const int PhraseSamples16k = 3 * ModelSampleRate; // 48,000 samples = 3.0 s
+    public const int EcoIdleSleepSteps = 312;               // 312 * 32 ms = 10.0 seconds continuous silence -> Zero-Watt GPU Sleep
     private const float NetworkScaleGain = -0.5f;            // Verified in voxlock/core.py: GAIN = -0.5
 
     private readonly object _streamLock = new();
@@ -100,7 +101,9 @@ public sealed class VoxLockTseEngine : IDisposable
     private bool _hasEnrollment;
 
     private readonly float[] _in16kStage = new float[Step16k];
+    private readonly float[] _prevStep16kPreRoll = new float[Step16k];
     private int _in16kFill;
+    private int _silentSteps16k;
 
     private readonly float[] _out48kRing = new float[HostSampleRate];
     private int _outRead;
@@ -116,6 +119,7 @@ public sealed class VoxLockTseEngine : IDisposable
     public float AvgStepInferenceMs { get; private set; }
     public float WarmupAvgStepMs { get; private set; }
     public int ConsecutiveOverruns { get; private set; }
+    public bool IsEcoSleeping { get; private set; }
     public bool IsRunningOnDirectMl => _activeProvider.StartsWith("DirectML", StringComparison.OrdinalIgnoreCase);
 
     public VoxLockTseEngine(InferenceDeviceMode preferredMode = InferenceDeviceMode.DirectMlGpu)
@@ -146,6 +150,8 @@ public sealed class VoxLockTseEngine : IDisposable
             LastStepInferenceMs = 0f;
             AvgStepInferenceMs = 0f;
             ConsecutiveOverruns = 0;
+            _silentSteps16k = 0;
+            IsEcoSleeping = false;
             _enrollSession?.Dispose();
             _chunkSession?.Dispose();
             _enrollSession = null;
@@ -596,11 +602,15 @@ public sealed class VoxLockTseEngine : IDisposable
         float isolationStrength,
         bool hardMaxMode,
         float blockedAirDuckFactor,
-        CamPlusPlusEncoder? camEncoder)
+        CamPlusPlusEncoder? camEncoder,
+        bool ecoIdleEnabled = true,
+        bool whisperMode = false)
     {
         // Always feed decimated 16 kHz audio to CAM++ even if TSE is bypassed/unenrolled during calibration!
         if (!IsModelLoaded || !_hasEnrollment || isolationStrength <= 0.01f)
         {
+            IsEcoSleeping = false;
+            _silentSteps16k = 0;
             if (camEncoder != null)
             {
                 FeedCamOnlyDecimation(input48k, camEncoder);
@@ -641,7 +651,7 @@ public sealed class VoxLockTseEngine : IDisposable
                 if (_in16kFill == Step16k)
                 {
                     camEncoder?.PushLive16kSamples(_in16kStage);
-                    ProcessFull16kStepAndUpsample(wet, dry, hardMaxMode, blockedAirDuckFactor);
+                    ProcessFull16kStepAndUpsample(wet, dry, hardMaxMode, blockedAirDuckFactor, ecoIdleEnabled, whisperMode);
                     _in16kFill = 0;
                 }
             }
@@ -688,8 +698,68 @@ public sealed class VoxLockTseEngine : IDisposable
             camEncoder.PushLive16kSamples(dec16.Slice(0, count));
     }
 
-    private void ProcessFull16kStepAndUpsample(float wet, float dry, bool hardMaxMode, float blockedAirDuckFactor)
+    private void ProcessFull16kStepAndUpsample(
+        float wet,
+        float dry,
+        bool hardMaxMode,
+        float blockedAirDuckFactor,
+        bool ecoIdleEnabled,
+        bool whisperMode)
     {
+        if (ecoIdleEnabled)
+        {
+            float stepSq = 0f;
+            for (int i = 0; i < Step16k; i++)
+                stepSq += _in16kStage[i] * _in16kStage[i];
+            float stepDb = 10f * MathF.Log10(stepSq / Step16k + 1e-12f);
+            float wakeThreshDb = whisperMode ? -58.5f : -53.0f;
+
+            if (stepDb < wakeThreshDb - 1.5f)
+            {
+                _silentSteps16k++;
+                if (_silentSteps16k >= EcoIdleSleepSteps)
+                {
+                    IsEcoSleeping = true;
+                    _in16kStage.AsSpan().CopyTo(_prevStep16kPreRoll);
+                    _smoothedPresenceRatio *= 0.75f;
+                    Array.Clear(_upHist16k, 0, _upHist16k.Length);
+
+                    for (int s = 0; s < Step48k; s++)
+                    {
+                        if (_outCount < _out48kRing.Length - 1)
+                        {
+                            _out48kRing[_outWrite] = 0f;
+                            _outWrite++;
+                            if (_outWrite == _out48kRing.Length)
+                                _outWrite = 0;
+                            _outCount++;
+                        }
+                    }
+                    return;
+                }
+            }
+            else if (stepDb >= wakeThreshDb)
+            {
+                if (IsEcoSleeping)
+                {
+                    // Seamless 32 ms pre-roll wake: re-prime STFT overlap & 6-layer BSRNN LSTM from preceding step
+                    Span<float> preRollDiscard = stackalloc float[Step16k];
+                    lock (_streamLock)
+                    {
+                        if (_hasEnrollment)
+                            RunStep16kLocked(_prevStep16kPreRoll, preRollDiscard);
+                    }
+                    IsEcoSleeping = false;
+                }
+                _silentSteps16k = 0;
+            }
+        }
+        else
+        {
+            IsEcoSleeping = false;
+            _silentSteps16k = 0;
+        }
+
         Span<float> out16k = stackalloc float[Step16k];
 
         lock (_streamLock)
@@ -699,6 +769,8 @@ public sealed class VoxLockTseEngine : IDisposable
             else
                 _in16kStage.AsSpan().CopyTo(out16k);
         }
+
+        _in16kStage.AsSpan().CopyTo(_prevStep16kPreRoll);
 
         float outSq = 1e-9f;
         for (int i = 0; i < Step16k; i++)
