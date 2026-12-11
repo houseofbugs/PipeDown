@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.2.0/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
+  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.2.1/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
 </p>
 
 <h1 align="center">PipeDown</h1>
@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.2.0-0A84FF?style=for-the-badge&logo=github" alt="Release v1.2.0" />
+    <img src="https://img.shields.io/badge/Release-v1.2.1-0A84FF?style=for-the-badge&logo=github" alt="Release v1.2.1" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -24,9 +24,9 @@
 
 ---
 
-## Download PipeDown v1.2.0
+## Download PipeDown v1.2.1
 
-**[Download Latest Release (`v1.2.0`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.2.1`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |
@@ -136,7 +136,7 @@ To verify and run safely:
 - **What happens if my headset unplugs or goes to sleep?**
   PipeDown detects device state changes via `IMMNotificationClient`, outputs pure silence while waiting, and automatically rebinds when your mic wakes up — while preserving your CoreAudio restore journal in `%LOCALAPPDATA%\PipeDown\last_mic_state.json`.
 - **Do I need a dedicated GPU?**
-  No! PipeDown v1.2.0 runs 100% on your CPU using ONNX Runtime `MLAS` AVX2/VNNI (`VoxLock v2 INT8`) + native 48 kHz `DeepFilterNet3` + C# `Avx2`/`Fma` DSP — leaving 100% of your graphics card free for games with zero GPU power wakeups.
+  No! PipeDown runs 100% on your CPU using ONNX Runtime `MLAS` AVX2/VNNI (`VoxLock v2 INT8`) + native 48 kHz `DeepFilterNet3` + C# `Avx2`/`Fma` DSP — leaving 100% of your graphics card free for games with zero GPU power wakeups.
 
 ---
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.1 — About Page Layout Polish, Documentation & Open-Source License Notices Update
+
+- **About Page Responsive Layout Fix (`MainWindow.xaml`):**
+  - Updated the **Settings → About** `PRIVACY & CREDITS` card rows (`Voice Privacy`, `Open-Source Voice AI`, `Virtual Mic Driver`) to two-column responsive grids with right-aligned wrapping so credits never overlap at narrow window widths (`480px`).
+- **Third-Party Open-Source Notices & Metadata (`THIRD_PARTY_NOTICES.txt`, `LICENSE`, `PipeDown.csproj`):**
+  - Added a dedicated Section `2` in `THIRD_PARTY_NOTICES.txt` for **DeepFilterNet3 v0.5.6** (`Native/df.dll`, `Models/DeepFilterNet3_onnx.tar.gz`) with full MIT License notice and Apache-2.0 cross-reference so sections `1`–`5` match the top summary table 1:1.
+  - Aligned assembly `<Authors>` / `<Company>` metadata and copyright headers to `Timothy Hoogland`.
+- **Documentation, Templates & Release Notes Cleanup (`README.md`, `SECURITY.md`, `.github/`):**
+  - Updated `README.md`, `SECURITY.md`, bug report templates, source diagnostics, and `release.yml` markdown code-fence escaping to match the pure-CPU `48 kHz DeepFilterNet3 + VoxLock v2 INT8 + WeSpeaker CAM++` (`AVX2/FMA`) architecture.
+
 ## v1.2.0 — Pure CPU AVX2/VNNI (`VoxLock v2 INT8`), 48 kHz `DeepFilterNet3` Hybrid Engine & Real `Avx2`/`Fma` Multirate DSP
 
 - **Dropped DirectML & Switched to Official Upstream `VoxLock v2 INT8` (`Models/enroll.onnx`, `Models/chunk_int8.onnx`):**

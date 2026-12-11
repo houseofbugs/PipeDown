@@ -12,7 +12,7 @@ body:
     attributes:
       label: PipeDown Version
       description: Version shown in Settings -> System or Settings -> About
-      placeholder: "v1.2.0"
+      placeholder: "v1.2.1"
     validations:
       required: true
   - type: dropdown
