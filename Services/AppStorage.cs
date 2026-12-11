@@ -215,7 +215,7 @@ public static class AppStorage
             if (copied == 0)
                 return (false, "You haven't recorded any voices or saved any settings to back up yet.");
 
-            var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 1);
+            var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 2);
             string manifest = JsonSerializer.Serialize(new
             {
                 FormatVersion = 1,

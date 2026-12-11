@@ -15,7 +15,7 @@ public sealed class UpdateCheckResult
 {
     public bool Success { get; init; }
     public bool IsUpdateAvailable { get; init; }
-    public Version CurrentVersion { get; init; } = new(1, 2, 1);
+    public Version CurrentVersion { get; init; } = new(1, 2, 2);
     public Version? LatestVersion { get; init; }
     public string LatestTag { get; init; } = "";
     public string ReleaseUrl { get; init; } = GitHubUpdater.ReleasesPageUrl;
@@ -38,7 +38,7 @@ public static class GitHubUpdater
 
     public static Version GetCurrentVersion()
     {
-        var v = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 1);
+        var v = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 2);
         return Normalize3Part(v);
     }
 

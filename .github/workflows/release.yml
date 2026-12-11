@@ -113,11 +113,10 @@ jobs:
             $section = $Matches[1].Trim()
           }
           $notesPath = Join-Path $env:RUNNER_TEMP "release_notes.md"
-          $fence = '```'
-          $notes = @"
-          ## PipeDown $tag
+          $template = @'
+          ## PipeDown __TAG__
 
-          $section
+          __SECTION__
 
           ### Downloads
 
@@ -129,11 +128,12 @@ jobs:
 
           ### Windows SmartScreen Note
           Because PipeDown builds are currently unsigned open-source binaries, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **More info** -> **Run anyway**, and verify your download hash against `SHA256SUMS.txt`:
-          ${fence}powershell
+          ```powershell
           Get-FileHash .\PipeDown_Setup.exe -Algorithm SHA256
-          $fence
-          "@
-          $cleanNotes = ($notes -split "\r?\n" | ForEach-Object { $_ -replace '^          ', '' }) -join "`n"
+          ```
+          '@
+          $cleanTemplate = ($template -split "\r?\n" | ForEach-Object { $_ -replace '^          ', '' }) -join "`n"
+          $cleanNotes = $cleanTemplate.Replace('__TAG__', $tag).Replace('__SECTION__', $section)
           [System.IO.File]::WriteAllText($notesPath, $cleanNotes, (New-Object System.Text.UTF8Encoding($false)))
 
           gh release view $tag *> $null

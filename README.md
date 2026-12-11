@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.2.1/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
+  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.2.2/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
 </p>
 
 <h1 align="center">PipeDown</h1>
@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.2.1-0A84FF?style=for-the-badge&logo=github" alt="Release v1.2.1" />
+    <img src="https://img.shields.io/badge/Release-v1.2.2-0A84FF?style=for-the-badge&logo=github" alt="Release v1.2.2" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -24,9 +24,9 @@
 
 ---
 
-## Download PipeDown v1.2.1
+## Download PipeDown v1.2.2
 
-**[Download Latest Release (`v1.2.1`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.2.2`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |

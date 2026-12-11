@@ -44,7 +44,9 @@ public sealed unsafe class DeepFilterNet3Filter : IDisposable
 
     private readonly float[] _inFrameBuf = new float[ExpectedFrameSize];
     private readonly float[] _outFrameBuf = new float[ExpectedFrameSize];
+    private readonly float[] _prevFramePreRoll = new float[ExpectedFrameSize];
     private int _inFill;
+    private bool _isDfnSleeping;
 
     private readonly float[] _outCleanRing = new float[RingCapacity];
     private int _ringRead;
@@ -119,11 +121,27 @@ public sealed unsafe class DeepFilterNet3Filter : IDisposable
         try { df_set_atten_lim(_state, Math.Clamp(limDb, 6f, 100f)); } catch { }
     }
 
+    public void ResetStreamAlignment()
+    {
+        Array.Clear(_inFrameBuf, 0, _inFrameBuf.Length);
+        Array.Clear(_outFrameBuf, 0, _outFrameBuf.Length);
+        Array.Clear(_prevFramePreRoll, 0, _prevFramePreRoll.Length);
+        _inFill = 0;
+        _isDfnSleeping = false;
+        Array.Clear(_outCleanRing, 0, _outCleanRing.Length);
+        _ringRead = 0;
+        _ringWrite = RingPreSeedSamples;
+        _ringCount = RingPreSeedSamples;
+        Array.Clear(_dryDelayRing, 0, _dryDelayRing.Length);
+        _dryWrite = 0;
+    }
+
     /// <summary>
     /// Processes 48 kHz normalized [-1, 1] mono samples through DeepFilterNet3.
-    /// When ecoSleeping is true, bypasses native inference and emits zeros to hold 0% CPU during room silence.
+    /// During Eco-Sleep, holds 0% CPU on quiet frames while monitoring 10 ms frame energy for instant pre-roll wake
+    /// so the very first consonant on the 48 kHz solo path is never clipped while VoxLock collects its 48 ms step.
     /// </summary>
-    public void Process(ReadOnlySpan<float> input48k, Span<float> output48k, float strength = 1.0f, bool ecoSleeping = false)
+    public void Process(ReadOnlySpan<float> input48k, Span<float> output48k, float strength = 1.0f, bool ecoSleeping = false, bool whisperMode = false)
     {
         if (!IsNativeLoaded || strength <= 0.01f)
         {
@@ -145,18 +163,41 @@ public sealed unsafe class DeepFilterNet3Filter : IDisposable
             _inFrameBuf[_inFill++] = s;
             if (_inFill == _frameSize)
             {
+                bool sleepThisFrame = false;
                 if (ecoSleeping)
                 {
+                    float frameSq = SimdDsp.SumSquares(_inFrameBuf);
+                    float frameDb = 10f * MathF.Log10(frameSq / _frameSize + 1e-12f);
+                    float wakeThreshDb = whisperMode ? -58.5f : -53.0f;
+                    sleepThisFrame = frameDb < wakeThreshDb;
+                }
+
+                if (sleepThisFrame)
+                {
+                    _isDfnSleeping = true;
+                    _inFrameBuf.AsSpan().CopyTo(_prevFramePreRoll);
                     Array.Clear(_outFrameBuf, 0, _frameSize);
                     LastLocalSnrDb = -15f;
                 }
                 else
                 {
+                    if (_isDfnSleeping)
+                    {
+                        // Re-prime 10 ms preceding frame into libDF STFT overlap without shifting ring latency
+                        fixed (float* pPre = _prevFramePreRoll)
+                        fixed (float* pDiscard = _outFrameBuf)
+                        {
+                            _ = df_process_frame(_state, pPre, pDiscard);
+                        }
+                        _isDfnSleeping = false;
+                    }
+
                     fixed (float* pIn = _inFrameBuf)
                     fixed (float* pOut = _outFrameBuf)
                     {
                         LastLocalSnrDb = df_process_frame(_state, pIn, pOut);
                     }
+                    _inFrameBuf.AsSpan().CopyTo(_prevFramePreRoll);
                 }
 
                 for (int n = 0; n < _frameSize; n++)

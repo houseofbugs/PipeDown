@@ -95,6 +95,11 @@ public sealed class VoxLockTseEngine : IDisposable
     private int _downCursor;
     private int _downPhase;
 
+    // Separate decimation ring for bypass/enrollment CAM++ feed so streaming phase is never disturbed
+    private readonly float[] _camBypassDownRing = new float[DownRingCap * 2];
+    private int _camBypassCursor;
+    private int _camBypassPhase;
+
     private readonly float[] _upRing16k = new float[UpRingCap * 2];
     private int _upCursor;
 
@@ -512,7 +517,7 @@ public sealed class VoxLockTseEngine : IDisposable
         Span<float> step = stackalloc float[Step16k];
         Span<float> discard = stackalloc float[Step16k];
 
-        // 8 steps (256 ms) quiet ambient floor
+        // 8 steps (384 ms) quiet ambient floor
         step.Clear();
         for (int i = 0; i < 8; i++)
             RunStep16kLocked(step, discard);
@@ -525,7 +530,7 @@ public sealed class VoxLockTseEngine : IDisposable
                 RunStep16kLocked(warmupVoice16k.AsSpan(i * Step16k, Step16k), discard);
         }
 
-        // 5 steps (160 ms) trailing silence so 6-layer BSRNN LSTM settles cleanly
+        // 5 steps (240 ms) trailing silence so 6-layer BSRNN LSTM settles cleanly
         step.Clear();
         for (int i = 0; i < 5; i++)
             RunStep16kLocked(step, discard);
@@ -649,6 +654,32 @@ public sealed class VoxLockTseEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Resets multirate framing rings and WOLA buffers back to exact initial phase (_downPhase = 0, _in16kFill = 0,
+    /// _outCount = Step48k) without wiping warm-started BSRNN LSTM states, keeping hybrid crossfades sample-accurate.
+    /// </summary>
+    public void ResetStreamAlignment()
+    {
+        lock (_streamLock)
+        {
+            Array.Clear(_downRing, 0, _downRing.Length);
+            _downCursor = 0;
+            _downPhase = 0;
+            Array.Clear(_upRing16k, 0, _upRing16k.Length);
+            _upCursor = 0;
+            Array.Clear(_in16kStage, 0, _in16kStage.Length);
+            Array.Clear(_prevStep16kPreRoll, 0, _prevStep16kPreRoll.Length);
+            _in16kFill = 0;
+            _silentSteps16k = 0;
+            IsEcoSleeping = false;
+            Array.Clear(_out48kRing, 0, _out48kRing.Length);
+            _outRead = 0;
+            _outWrite = Step48k;
+            _outCount = Step48k;
+            ResetOverlapAddBuffers();
+        }
+    }
+
     private void FeedCamOnlyDecimation(ReadOnlySpan<float> input48k, CamPlusPlusEncoder camEncoder)
     {
         Span<float> dec16 = stackalloc float[input48k.Length / 3 + 2];
@@ -656,15 +687,15 @@ public sealed class VoxLockTseEngine : IDisposable
         for (int i = 0; i < input48k.Length; i++)
         {
             float x = input48k[i];
-            _downCursor = _downCursor == 0 ? DownRingCap - 1 : _downCursor - 1;
-            _downRing[_downCursor] = x;
-            _downRing[_downCursor + DownRingCap] = x;
+            _camBypassCursor = _camBypassCursor == 0 ? DownRingCap - 1 : _camBypassCursor - 1;
+            _camBypassDownRing[_camBypassCursor] = x;
+            _camBypassDownRing[_camBypassCursor + DownRingCap] = x;
 
-            _downPhase++;
-            if (_downPhase == 3)
+            _camBypassPhase++;
+            if (_camBypassPhase == 3)
             {
-                _downPhase = 0;
-                dec16[count++] = SimdDsp.DotProduct(_downRing.AsSpan(_downCursor, DownRingCap), _firCoeffsPadded96);
+                _camBypassPhase = 0;
+                dec16[count++] = SimdDsp.DotProduct(_camBypassDownRing.AsSpan(_camBypassCursor, DownRingCap), _firCoeffsPadded96);
             }
         }
         if (count > 0)
@@ -712,7 +743,7 @@ public sealed class VoxLockTseEngine : IDisposable
             {
                 if (IsEcoSleeping)
                 {
-                    // Seamless 32 ms pre-roll wake: re-prime STFT overlap & 6-layer BSRNN LSTM from preceding step
+                    // Seamless 48 ms pre-roll wake: re-prime STFT overlap & 6-layer BSRNN LSTM from preceding step
                     Span<float> preRollDiscard = stackalloc float[Step16k];
                     lock (_streamLock)
                     {
@@ -744,7 +775,7 @@ public sealed class VoxLockTseEngine : IDisposable
 
         float outSq = SimdDsp.SumSquares(out16k) + 1e-9f;
 
-        // Verified against upstream voxlock/core.py: emitted _olaBuf16k[0..511] aligns exactly with _stftHistory16k[0..511] (offset 0!)
+        // Verified against upstream voxlock/core.py: emitted _olaBuf16k[0..767] aligns exactly with _stftHistory16k[0..767] (offset 0!)
         const int alignOffset16k = 0;
         float alignedInSq = SimdDsp.SumSquares(_stftHistory16k.AsSpan(alignOffset16k, Step16k)) + 1e-9f;
 
@@ -805,7 +836,7 @@ public sealed class VoxLockTseEngine : IDisposable
             return;
         }
 
-        // Shift last Overlap16k (384) samples to index 0, append Step16k (512) new samples = 896 samples
+        // Shift last Overlap16k (384) samples to index 0, append Step16k (768) new samples = 1,152 samples
         Array.Copy(_stftHistory16k, Step16k, _stftHistory16k, 0, Overlap16k);
         newStep16k.CopyTo(_stftHistory16k.AsSpan(Overlap16k, Step16k));
 
@@ -887,7 +918,7 @@ public sealed class VoxLockTseEngine : IDisposable
             }
         }
 
-        // Emit Step16k = 512 completed samples
+        // Emit Step16k = 768 completed samples
         for (int n = 0; n < Step16k; n++)
         {
             float denom = _envBuf16k[n] > 1e-11f ? _envBuf16k[n] : 1.0f;

@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.2.2 — Hybrid Crossfade Phase-Lock, 10 ms Power-Saver Pre-Roll, CoreAudio Role Preservation & Win64 Interop Fix
+
+- **48 kHz Hybrid Crossfade Phase-Lock & `Full Muzzle` Strict Lock (`Dsp/VoiceIsolationProcessor.cs`, `Dsp/VoxLockTseEngine.cs`):**
+  - Synchronized `VoxLockTseEngine`, `DeepFilterNet3Filter`, and `_dfnAlignRing` framing rings across voice enrollment, filter pause/resume, and preset switches, and isolated bypass `CAM++` decimation so single-talk ↔ double-talk crossfades maintain exact `0`-sample phase alignment with zero comb-filtering.
+  - Kept **Full Muzzle** strictly locked onto full-time `100% VoxLock v2 INT8 + RNNoise` even when volume or tone sliders are customized, and updated **Settings → System** to display `INT8 VoxLock + RNNoise` when active.
+- **Instant `10 ms` Pre-Roll Wake on `DeepFilterNet3` (`Dsp/DeepFilterNet3Filter.cs`):**
+  - Added per-frame `10 ms` energy wake detection and a rolling `10 ms` STFT pre-roll buffer inside `DeepFilterNet3Filter` so the first consonant after 10 seconds of Power Saver silence is never clipped while `VoxLock` collects its `48 ms` chunk.
+- **CoreAudio Split-Role Playback Preservation, Headphone Hot-Plug & Windows Startup Sync (`Audio/`, `MainWindow.xaml.cs`):**
+  - Preserved split gamer audio setups (e.g., Speakers for games + Headset for Discord chat) by never touching Windows playback defaults unless a playback role is stuck on `PipeDown Internal Audio`, and leaving Windows microphone defaults untouched on exit when **Use PipeDown as Windows Default Mic** is turned off.
+  - Updated live headphone monitoring (`Listen` and **Compare Your Voice**) automatically when USB/wireless headphones hot-plug, and synced **Settings → System → Start When Windows Turns On** with the Windows `Run` registry set by the installer.
+- **Win64 `PROPVARIANT` Stack Safety & UI / Release Notes Polish (`Audio/WasapiInterop.cs`, `MainWindow.xaml`, `.github/workflows/release.yml`):**
+  - Fixed `PropVariant` struct size to the full 24-byte Win64 `PROPVARIANT` layout during CoreAudio property reads, updated Onboarding Step 5 when virtual mic installation is skipped, clarified the bottom-screen shortcut badge description, and preserved inline code backticks in automated GitHub Release notes.
+
 ## v1.2.1 — About Page Layout Polish, Documentation & Open-Source License Notices Update
 
 - **About Page Responsive Layout Fix (`MainWindow.xaml`):**

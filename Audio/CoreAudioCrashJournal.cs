@@ -84,19 +84,20 @@ public static class CoreAudioCrashJournal
 
                 string? curCommId = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eCommunications);
                 string? curConsoleId = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eConsole);
+                string? curMultiId = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eMultimedia);
 
-                bool commStuckOnVirtual = !string.IsNullOrEmpty(curCommId) &&
-                                          captures.Any(d => string.Equals(d.Id, curCommId, StringComparison.OrdinalIgnoreCase) && d.IsVirtualCable);
-                bool consoleStuckOnVirtual = !string.IsNullOrEmpty(curConsoleId) &&
-                                             captures.Any(d => string.Equals(d.Id, curConsoleId, StringComparison.OrdinalIgnoreCase) && d.IsVirtualCable);
+                bool commStuckOnVirtual = IsVirtualEndpoint(captures, curCommId);
+                bool consoleStuckOnVirtual = IsVirtualEndpoint(captures, curConsoleId);
+                bool multiStuckOnVirtual = IsVirtualEndpoint(captures, curMultiId);
+                bool renderStuckOnVirtual = RepairPlaybackRolesOnlyIfStuckOnVirtual(renders, journal?.OriginalRenderDeviceId);
 
                 bool journalIndicatesCrash = journal is { UncleanSwitchActive: true };
 
-                if (!journalIndicatesCrash && !commStuckOnVirtual && !consoleStuckOnVirtual)
+                if (!journalIndicatesCrash && !commStuckOnVirtual && !consoleStuckOnVirtual && !multiStuckOnVirtual)
                 {
                     if (journal != null)
                         ClearJournal();
-                    return false;
+                    return renderStuckOnVirtual;
                 }
 
                 // Resolve real physical microphone(s) to restore
@@ -109,7 +110,7 @@ public static class CoreAudioCrashJournal
                 if (string.IsNullOrWhiteSpace(candidateId))
                 {
                     ClearJournal();
-                    return false;
+                    return renderStuckOnVirtual;
                 }
 
                 string? consoleRestore = FirstValidPhysicalMicId(captures, journal?.OriginalConsoleCaptureId, candidateId) ?? candidateId;
@@ -119,12 +120,6 @@ public static class CoreAudioCrashJournal
                 AudioDeviceManager.SetWindowsDefaultEndpointForRole(consoleRestore, ERole.eConsole);
                 AudioDeviceManager.SetWindowsDefaultEndpointForRole(multiRestore, ERole.eMultimedia);
                 AudioDeviceManager.SetWindowsDefaultEndpointForRole(commRestore, ERole.eCommunications);
-
-                if (!string.IsNullOrWhiteSpace(journal?.OriginalRenderDeviceId) &&
-                    renders.Any(r => string.Equals(r.Id, journal.OriginalRenderDeviceId, StringComparison.OrdinalIgnoreCase) && !r.IsVirtualCable))
-                {
-                    AudioDeviceManager.SetWindowsDefaultDevice(journal.OriginalRenderDeviceId);
-                }
 
                 ClearJournal();
 
@@ -202,8 +197,9 @@ public static class CoreAudioCrashJournal
                 WriteJournalAtomic(record);
                 _activeRecordInMemory = record;
 
-                if (!string.IsNullOrWhiteSpace(defaultHeadphonesId))
-                    AudioDeviceManager.SetWindowsDefaultDevice(defaultHeadphonesId);
+                // Never overwrite user's normal Speakers/Headset playback split — only repair if stuck on PipeDown Internal Audio
+                var renders = AudioDeviceManager.GetRenderDevices();
+                RepairPlaybackRolesOnlyIfStuckOnVirtual(renders, defaultHeadphonesId);
 
                 bool switched = AudioDeviceManager.SetWindowsDefaultDevice(cableOutMic.Id);
                 if (!switched)
@@ -223,9 +219,10 @@ public static class CoreAudioCrashJournal
 
     /// <summary>
     /// Restores the physical microphone in Windows CoreAudio and deletes last_mic_state.json.
-    /// Safe to invoke from UnhandledException, DispatcherUnhandledException, ProcessExit, or normal UI close.
+    /// Never overwrites normal physical playback devices (preserving split Speakers + Headset Chat setups),
+    /// and leaves Windows microphone defaults untouched on exit if automatic Windows mic switching was OFF.
     /// </summary>
-    public static bool RestorePhysicalMicAndClearJournal(string? fallbackPhysicalMicId = null)
+    public static bool RestorePhysicalMicAndClearJournal(string? fallbackPhysicalMicId = null, bool forceManualRestore = false)
     {
         lock (SyncLock)
         {
@@ -235,16 +232,22 @@ public static class CoreAudioCrashJournal
                 var captures = AudioDeviceManager.GetCaptureDevices();
                 var renders = AudioDeviceManager.GetRenderDevices();
 
-                if (!string.IsNullOrWhiteSpace(record?.OriginalRenderDeviceId) &&
-                    renders.Any(r => string.Equals(r.Id, record.OriginalRenderDeviceId, StringComparison.OrdinalIgnoreCase) && !r.IsVirtualCable))
+                // Only repair playback roles if one was accidentally set to PipeDown Internal Audio (CABLE Input)
+                RepairPlaybackRolesOnlyIfStuckOnVirtual(renders, record?.OriginalRenderDeviceId);
+
+                string? curConsole = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eConsole);
+                string? curMulti = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eMultimedia);
+                string? curComm = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eCommunications);
+                bool anyCapOnVirtual = IsVirtualEndpoint(captures, curConsole) ||
+                                       IsVirtualEndpoint(captures, curMulti) ||
+                                       IsVirtualEndpoint(captures, curComm);
+                bool hasActiveJournal = record is { UncleanSwitchActive: true };
+
+                if (!forceManualRestore && !hasActiveJournal && !anyCapOnVirtual)
                 {
-                    AudioDeviceManager.SetWindowsDefaultDevice(record.OriginalRenderDeviceId);
-                }
-                else
-                {
-                    var realHp = AudioDeviceManager.GetDefaultHeadphones(renders);
-                    if (realHp is { IsVirtualCable: false })
-                        AudioDeviceManager.SetWindowsDefaultDevice(realHp.Id);
+                    if (record != null)
+                        ClearJournal();
+                    return false;
                 }
 
                 string? fallback = FirstValidPhysicalMicId(captures, fallbackPhysicalMicId);
@@ -262,8 +265,7 @@ public static class CoreAudioCrashJournal
 
                 // Only clear journal if we restored a physical mic OR no virtual cable is currently default
                 string? postComm = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eCommunications);
-                bool stillStuckOnVirtual = !string.IsNullOrEmpty(postComm) &&
-                                           captures.Any(d => string.Equals(d.Id, postComm, StringComparison.OrdinalIgnoreCase) && d.IsVirtualCable);
+                bool stillStuckOnVirtual = IsVirtualEndpoint(captures, postComm);
 
                 if (restoredAny || !stillStuckOnVirtual)
                 {
@@ -277,6 +279,49 @@ public static class CoreAudioCrashJournal
                 return false;
             }
         }
+    }
+
+    private static bool IsVirtualEndpoint(IReadOnlyList<AudioDeviceInfo> devices, string? endpointId)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return false;
+        return devices.Any(d => string.Equals(d.Id, endpointId, StringComparison.OrdinalIgnoreCase) && d.IsVirtualCable);
+    }
+
+    /// <summary>
+    /// Repairs individual Windows playback roles ONLY if a role is currently pointing to a virtual cable sink
+    /// (e.g. "PipeDown Internal Audio" / "CABLE Input"), leaving normal physical Speakers + Headset role splits untouched.
+    /// </summary>
+    private static bool RepairPlaybackRolesOnlyIfStuckOnVirtual(IReadOnlyList<AudioDeviceInfo> renders, string? preferredRenderId)
+    {
+        string? targetRenderId = null;
+        if (!string.IsNullOrWhiteSpace(preferredRenderId) &&
+            renders.Any(r => string.Equals(r.Id, preferredRenderId, StringComparison.OrdinalIgnoreCase) && !r.IsVirtualCable))
+        {
+            targetRenderId = preferredRenderId;
+        }
+        else
+        {
+            var realHp = AudioDeviceManager.GetDefaultHeadphones(renders);
+            if (realHp is { IsVirtualCable: false })
+                targetRenderId = realHp.Id;
+        }
+
+        if (string.IsNullOrWhiteSpace(targetRenderId))
+            return false;
+
+        bool repaired = false;
+        ERole[] roles = [ERole.eConsole, ERole.eMultimedia, ERole.eCommunications];
+        foreach (ERole role in roles)
+        {
+            string? curRenderId = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eRender, role);
+            if (IsVirtualEndpoint(renders, curRenderId))
+            {
+                repaired |= AudioDeviceManager.SetWindowsDefaultEndpointForRole(targetRenderId, role);
+            }
+        }
+
+        return repaired;
     }
 
     private static string? FirstValidPhysicalMicId(IReadOnlyList<AudioDeviceInfo> captures, params string?[] candidates)

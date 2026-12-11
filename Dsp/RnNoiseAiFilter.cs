@@ -57,6 +57,17 @@ public sealed unsafe class RnNoiseAiFilter : IDisposable
         _ringCount = FrameSize;
     }
 
+    public void ResetStreamAlignment()
+    {
+        Array.Clear(_inFrameBuf, 0, _inFrameBuf.Length);
+        Array.Clear(_outCleanRing, 0, _outCleanRing.Length);
+        Array.Clear(_outDryRing, 0, _outDryRing.Length);
+        _inFill = 0;
+        _ringRead = 0;
+        _ringWrite = FrameSize;
+        _ringCount = FrameSize;
+    }
+
     public void Process(ReadOnlySpan<float> input, Span<float> output, float aiStrength)
     {
         if (!IsNativeLoaded || aiStrength <= 0.01f)

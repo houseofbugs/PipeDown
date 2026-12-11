@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using PipeDown.Audio;
 using PipeDown.Dsp;
 using PipeDown.Services;
@@ -195,9 +196,17 @@ public partial class App : System.Windows.Application
         string reportPath = Path.Combine(AppContext.BaseDirectory, "selfcheck_report.txt");
         try
         {
+            int propVarSize = Marshal.SizeOf<PropVariant>();
+            if (propVarSize != 24)
+            {
+                Log($"[PipeDown Check] FAILED: Win64 PropVariant size={propVarSize} (expected 24 bytes)!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 4;
+            }
+
             var captures = AudioDeviceManager.GetCaptureDevices();
             var renders = AudioDeviceManager.GetRenderDevices();
-            Log($"[PipeDown Check] Capture devices: {captures.Count}, Render devices: {renders.Count}");
+            Log($"[PipeDown Check] Win64 PropVariant={propVarSize}B | Capture devices: {captures.Count}, Render devices: {renders.Count}");
 
             // 1. Verify VB-Cable + GitHubUpdater strict HTTPS domain pinning & SHA-256 verification
             if (!VbCableInstaller.IsPinnedOfficialDownloadUrl("https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip") ||
@@ -682,6 +691,95 @@ public partial class App : System.Windows.Application
                 Log("[PipeDown Check] FAILED: Eco Idle CPU Sleep (10s) or pre-roll wake failed!");
                 File.WriteAllText(reportPath, log.ToString());
                 return 13;
+            }
+
+            // 7. Verify DeepFilterNet3 10 ms instant pre-roll wake even before VoxLock finishes its 48 ms step (zero first-syllable clipping)
+            {
+                using var dfnWakeTest = new DeepFilterNet3Filter(26.0f);
+                float[] quietHop = new float[256];
+                for (int h = 0; h < 20; h++)
+                    dfnWakeTest.Process(quietHop, outHop, 1.0f, ecoSleeping: true);
+
+                // Feed 10 hops (2,560 samples = 53.3 ms > 1,920-sample latency) of speech while host ecoSleeping flag is STILL true
+                float[] wakeStreamOut = new float[256 * 10];
+                for (int h = 0; h < 10; h++)
+                    dfnWakeTest.Process(targetSpeech48k.AsSpan(h * 256, 256), wakeStreamOut.AsSpan(h * 256, 256), 1.0f, ecoSleeping: true);
+
+                float firstSyllableRms = MathF.Sqrt(SimdDsp.SumSquares(wakeStreamOut.AsSpan(1920, 640)) / 640f);
+                Log($"[PipeDown Check] DeepFilterNet3 10 ms Pre-Roll Wake RMS={firstSyllableRms:F4} (Expected > 0.010)");
+                if (firstSyllableRms < 0.010f || wakeStreamOut.Any(float.IsNaN))
+                {
+                    Log("[PipeDown Check] FAILED: DeepFilterNet3 clipped first syllable during Eco-Sleep wake!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 21;
+                }
+            }
+
+            // 8. Verify Full Muzzle custom-slider strict lock & post-transition 0-sample hybrid phase lock
+            {
+                cfg.ApplyPreset(IsolationPreset.FullMuzzle);
+                cfg.ActivePreset = IsolationPreset.Custom; // Simulate nudging Mic Volume slider after selecting Full Muzzle
+                cfg.OutputGainDb = 2.5f;
+                cfg.EcoIdleGpuSleep = false;
+                proc.UpdateSettings(cfg);
+
+                // Run 17 unaligned 256-sample hops (4,352 samples — neither mod 480 nor mod 2,304 aligned)
+                for (int h = 0; h < 17; h++)
+                    proc.Process(targetSpeech48k.AsSpan(h * 256, 256), outHop, 0.2f, 10f);
+
+                bool stayedStrictVoiceLock = !proc.Telemetry.IsDeepFilterNetActive && proc.Telemetry.IsRnNoiseActive;
+
+                // Switch back to Selective Hearing 48 kHz Hybrid and measure live differential lag across proc.TseEngine & proc.DeepFilterNet
+                cfg.ApplyPreset(IsolationPreset.SelectiveHearing);
+                cfg.Hybrid48kStudioMode = true;
+                proc.UpdateSettings(cfg);
+                proc.Process(targetSpeech48k.AsSpan(0, 256), outHop, 0.2f, 10f); // Triggers synchronized ResetStreamAlignment()
+
+                int totalAlignSamples = (int)(1.2 * 48000 / 256) * 256;
+                float[] liveVox = new float[totalAlignSamples];
+                float[] liveDfnAligned = new float[totalAlignSamples];
+                float[] testAlignRing = new float[4096];
+                int testAlignWrite = 0;
+                float[] burstSig = new float[totalAlignSamples];
+                for (int i = 0; i < totalAlignSamples; i++)
+                {
+                    double t = i / 48000.0;
+                    bool b = (t >= 0.40 && t < 0.48) || (t >= 0.59 && t < 0.65) || (t >= 0.74 && t < 0.83);
+                    burstSig[i] = b ? targetSpeech48k[i] : targetSpeech48k[i] * 0.15f;
+                }
+                Span<float> hV = stackalloc float[256];
+                Span<float> hD = stackalloc float[256];
+                for (int pos = 0; pos < totalAlignSamples; pos += 256)
+                {
+                    proc.TseEngine.Process48k(burstSig.AsSpan(pos, 256), hV, 1.0f, true, null, ecoIdleEnabled: false);
+                    proc.DeepFilterNet.Process(burstSig.AsSpan(pos, 256), hD, 1.0f, ecoSleeping: false);
+                    hV.CopyTo(liveVox.AsSpan(pos, 256));
+                    for (int i = 0; i < 256; i++)
+                    {
+                        testAlignRing[testAlignWrite] = hD[i];
+                        int rIdx = (testAlignWrite - VoiceIsolationProcessor.DfnExtraAlignDelaySamples) & 4095;
+                        liveDfnAligned[pos + i] = testAlignRing[rIdx];
+                        testAlignWrite = (testAlignWrite + 1) & 4095;
+                    }
+                }
+
+                int corrStart = (int)(0.38 * 48000);
+                int corrLen = (int)(0.48 * 48000);
+                int postSwitchLag = 0;
+                double bestC = double.NegativeInfinity;
+                for (int lag = -600; lag <= 600; lag++)
+                {
+                    double c = SimdDsp.DotProduct(liveVox.AsSpan(corrStart, corrLen), liveDfnAligned.AsSpan(corrStart + lag, corrLen));
+                    if (c > bestC) { bestC = c; postSwitchLag = lag; }
+                }
+
+                Log($"[PipeDown Check] FullMuzzle Custom Lock={stayedStrictVoiceLock} | Post-Switch Hybrid Lag={postSwitchLag} samples @ 48 kHz (Expected |lag| <= 2)");
+                if (!stayedStrictVoiceLock || Math.Abs(postSwitchLag) > 2)
+                {
+                    Log("[PipeDown Check] FAILED: FullMuzzle custom lock or post-switch hybrid phase alignment failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 22;
+                }
             }
 
             Log("[PipeDown Check] ALL CHECKS PASSED!");

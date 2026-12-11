@@ -4,7 +4,7 @@
 ; and backwards-compatible --silent-update calls from PipeDown v1.1.0-v1.1.5.
 
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.2.2"
 #endif
 
 #ifndef SourceDir

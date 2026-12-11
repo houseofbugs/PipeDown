@@ -187,7 +187,7 @@ public partial class MainWindow : Window
 
         try { Icon = TrayIconBuilder.CreateWindowIcon(); } catch { }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 1, 0);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 2, 0);
         SystemVersionFooterText.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Safe Mic Recovery On";
         LblUpdateStatus.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Up to date";
         AboutVersionText.Text = $"Version {ver.Major}.{ver.Minor}.{ver.Build}";
@@ -310,6 +310,20 @@ public partial class MainWindow : Window
     private void LoadSavedConfiguration()
     {
         _settings = AppStorage.LoadSettings();
+
+        // Keep Settings -> System -> "Start When Windows Turns On" strictly synced with Windows Run registry
+        // (e.g. when toggled via Inno Setup installer checkbox or Windows Task Manager Startup Apps)
+        bool actualAutostart = WindowsStartupManager.IsRegistered();
+        if (_settings.StartWithWindows != actualAutostart)
+        {
+            _settings.StartWithWindows = actualAutostart;
+            AppStorage.SaveSettings(_settings);
+        }
+        else if (actualAutostart)
+        {
+            WindowsStartupManager.SetEnabled(true);
+        }
+
         _targetTseEnrollment = AppStorage.LoadTargetTseEnrollment();
         _targetEmbedding = AppStorage.LoadTargetEmbedding();
         _blockedEmbedding = AppStorage.LoadBlockedEmbedding();
@@ -358,6 +372,7 @@ public partial class MainWindow : Window
             _captureDevices = AudioDeviceManager.GetCaptureDevices();
             _renderDevices = AudioDeviceManager.GetRenderDevices();
             _defaultHeadphones = AudioDeviceManager.GetDefaultHeadphones(_renderDevices);
+            _audioEngine.UpdateMonitorDevice(_defaultHeadphones?.Id);
 
             var physCaptures = _captureDevices.Where(d => !d.IsVirtualCable).ToList();
             InputMicCombo.ItemsSource = physCaptures;
@@ -466,12 +481,19 @@ public partial class MainWindow : Window
     private void RefreshProviderStatusText()
     {
         bool ecoSleeping = _audioEngine.Processor.TseEngine.IsEcoSleeping;
-        bool hybridOn = _settings.Hybrid48kStudioMode && _audioEngine.Processor.DeepFilterNet.IsNativeLoaded;
-        string modeDesc = hybridOn ? "INT8 + 48 kHz Hybrid" : "INT8 VoxLock";
+        bool isFullMuzzleLock = _settings.ActivePreset == IsolationPreset.FullMuzzle || _settings.UseHardMaxMask;
+        bool rnOn = _settings.AiRnNoiseEnabled && _audioEngine.Processor.RnNoise.IsNativeLoaded && _settings.AiRnNoiseStrength > 0.01f;
+        bool hybridOn = !isFullMuzzleLock && _settings.Hybrid48kStudioMode && _audioEngine.Processor.DeepFilterNet.IsNativeLoaded;
+
+        string modeDesc = isFullMuzzleLock
+            ? (rnOn ? "INT8 VoxLock + RNNoise" : "INT8 VoxLock (Strict)")
+            : (hybridOn ? "INT8 + 48 kHz Hybrid" : "INT8 VoxLock");
 
         LblProviderActiveStatus.Text = ecoSleeping
             ? $"Processor ({SimdDsp.SimdCapabilityLabel}) · Sleeping (Power Saver)"
             : $"Processor ({SimdDsp.SimdCapabilityLabel}) · {modeDesc}";
+
+        SettingsHybrid48kCheck.Opacity = isFullMuzzleLock ? 0.55 : 1.0;
     }
 
     private void SettingsGamingBufferCheck_Click(object sender, RoutedEventArgs e)
@@ -1102,6 +1124,7 @@ public partial class MainWindow : Window
             _captureDevices = AudioDeviceManager.GetCaptureDevices();
             _renderDevices = AudioDeviceManager.GetRenderDevices();
             _defaultHeadphones = AudioDeviceManager.GetDefaultHeadphones(_renderDevices);
+            _audioEngine.UpdateMonitorDevice(_defaultHeadphones?.Id);
 
             var physCaptures = _captureDevices.Where(d => !d.IsVirtualCable).ToList();
             InputMicCombo.ItemsSource = physCaptures;
@@ -1253,6 +1276,7 @@ public partial class MainWindow : Window
             SyncCustomEqControlsFromSettings();
             UpdateSliderLabels();
             UpdatePresetExplanation();
+            RefreshProviderStatusText();
             UpdateMasterPowerVisuals();
             SyncQuickMuteButtonVisual();
             SyncWhisperButtonVisual();
@@ -2701,6 +2725,19 @@ public partial class MainWindow : Window
             WizReadySubText.Text = _targetTseEnrollment.IsEnrolled
                 ? (hasPipeMic ? "Your voice is saved and PipeDown Microphone is ready for Discord and games." : "Your voice is saved and ready to test.")
                 : "Setup finished. You can record your voice on the main screen anytime.";
+
+            if (hasPipeMic)
+            {
+                WizStep5Card1Title.Text = "1. PipeDown Microphone Is Ready";
+                WizStep5Card1Body.Text = _settings.AutoSwitchWindowsMic
+                    ? "Windows automatically uses PipeDown while the app is open, and switches right back to your normal mic when you quit."
+                    : "Select 'PipeDown Microphone' in Discord or enable automatic Windows mic switching anytime in Settings → Devices.";
+            }
+            else
+            {
+                WizStep5Card1Title.Text = "1. Install PipeDown Microphone Anytime";
+                WizStep5Card1Body.Text = "You skipped virtual mic setup for now. Open Settings → Devices → Install whenever you're ready to connect PipeDown to Discord and games.";
+            }
         }
     }
 
@@ -3133,7 +3170,8 @@ public partial class MainWindow : Window
 
     private void RestoreRealMicDefaultBtn_Click(object sender, RoutedEventArgs e)
     {
-        RestoreRealMicInWindowsSafe();
+        string? physMicId = _settings.LastRealMicDeviceId ?? _settings.PreferredInputDeviceId;
+        CoreAudioCrashJournal.RestorePhysicalMicAndClearJournal(physMicId, forceManualRestore: true);
         VbInstallStatusText.Text = "Switched Windows back to your normal physical microphone.";
     }
 
@@ -3193,6 +3231,8 @@ public partial class MainWindow : Window
             var (ok, msg) = AppStorage.ImportProfileBackup(dlg.FileName);
             if (ok)
             {
+                var importedSettings = AppStorage.LoadSettings();
+                WindowsStartupManager.SetEnabled(importedSettings.StartWithWindows);
                 LoadSavedConfiguration();
                 PopulateDevicesAndStartEngine();
             }

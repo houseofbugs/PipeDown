@@ -80,6 +80,9 @@ public sealed class VoiceIsolationProcessor : IDisposable
     private int _dfnAlignWrite;
     private float _hybridVoxMix; // 0.0f = 100% 48 kHz DeepFilterNet3, 1.0f = 100% VoxLock v2 INT8
     private int _voxHoldHops;
+    private bool _wasTseRunning;
+    private bool _wasDfnAvailable;
+    private bool _wasRnRunning;
 
     private readonly float[] _delayedInputRmsRing = new float[32];
     private int _rmsRingPos;
@@ -535,9 +538,37 @@ public sealed class VoiceIsolationProcessor : IDisposable
 
         bool active = settings.FilterEnabled && !_isRecordingEnrollment;
         bool tseRunning = active && _tseEngine.IsModelLoaded && _tseEngine.IsEnrolled && settings.NeuralVoiceIsolation > 0.01f;
-        bool dfnAvailable = active && _dfn3.IsNativeLoaded && settings.Hybrid48kStudioMode && settings.ActivePreset != IsolationPreset.FullMuzzle;
+        bool isFullMuzzleLock = settings.ActivePreset == IsolationPreset.FullMuzzle || settings.UseHardMaxMask;
+        bool dfnAvailable = active && _dfn3.IsNativeLoaded && settings.Hybrid48kStudioMode && !isFullMuzzleLock;
         bool rnRunning = active && settings.AiRnNoiseEnabled && _rnNoise.IsNativeLoaded && settings.AiRnNoiseStrength > 0.01f;
         bool blockedGateActive = active && settings.BlockedVoiceEnabled && _camEncoder.HasBlockedProfile;
+
+        // Keep multirate / frame rings strictly phase-locked across enrollment, pause, or Full Muzzle transitions
+        bool enteringHybridPair = (tseRunning && dfnAvailable) && !(_wasTseRunning && _wasDfnAvailable);
+        if (enteringHybridPair)
+        {
+            _tseEngine.ResetStreamAlignment();
+            _dfn3.ResetStreamAlignment();
+            Array.Clear(_dfnAlignRing, 0, _dfnAlignRing.Length);
+            _dfnAlignWrite = 0;
+        }
+        else
+        {
+            if (tseRunning && !_wasTseRunning)
+                _tseEngine.ResetStreamAlignment();
+            if (dfnAvailable && !_wasDfnAvailable)
+            {
+                _dfn3.ResetStreamAlignment();
+                Array.Clear(_dfnAlignRing, 0, _dfnAlignRing.Length);
+                _dfnAlignWrite = 0;
+            }
+        }
+        if (rnRunning && !_wasRnRunning)
+            _rnNoise.ResetStreamAlignment();
+
+        _wasTseRunning = tseRunning;
+        _wasDfnAvailable = dfnAvailable;
+        _wasRnRunning = rnRunning;
 
         // Align input RMS against ~74 ms (3,544 samples = 13.84 hops) hybrid neural path (+10 ms RNNoise)
         int delayHops = (tseRunning ? 14 : (dfnAvailable ? 8 : 1)) + (rnRunning ? 2 : 0);
@@ -576,11 +607,11 @@ public sealed class VoiceIsolationProcessor : IDisposable
         // Stage 1B: Native 48 kHz DeepFilterNet3 (full 24 kHz Nyquist single-talk path) + sample-accurate alignment
         if (dfnAvailable)
         {
-            _dfn3.Process(cleanIn, dfnStage, strength: 1.0f, ecoSleeping: _tseEngine.IsEcoSleeping);
+            _dfn3.Process(cleanIn, dfnStage, strength: 1.0f, ecoSleeping: _tseEngine.IsEcoSleeping, whisperMode: settings.WhisperBoostEnabled);
 
             if (tseRunning)
             {
-                // Time-align DFN3 (1,920 samples) to VoxLockTseEngine (2,778 samples) via fixed 858-sample ring buffer
+                // Time-align DFN3 (1,920 samples) to VoxLockTseEngine (3,544 samples) via fixed 1,624-sample ring buffer
                 float sTargetLive = _camEncoder.LiveTargetSimilarity;
                 float sBlockedLive = _camEncoder.LiveBlockedSimilarity;
 

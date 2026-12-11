@@ -23,6 +23,7 @@ public sealed class AudioEngine : IDisposable
     private volatile bool _running;
     private volatile bool _gamingBufferMode = true;
     private int _topologyDirtyFlag;
+    private int _monitorDeviceDirtyFlag;
 
     private volatile string? _inputDeviceId;
     private volatile string? _inputDeviceName;
@@ -132,6 +133,14 @@ public sealed class AudioEngine : IDisposable
     {
         _clipSamples = null;
         _clipReadPos = 0;
+    }
+
+    public void UpdateMonitorDevice(string? monitorHeadphonesId)
+    {
+        if (string.Equals(_monitorDeviceId, monitorHeadphonesId, StringComparison.OrdinalIgnoreCase))
+            return;
+        _monitorDeviceId = monitorHeadphonesId;
+        Interlocked.Exchange(ref _monitorDeviceDirtyFlag, 1);
     }
 
     public bool IsPlayingClip => _clipSamples != null;
@@ -645,6 +654,13 @@ public sealed class AudioEngine : IDisposable
                 }
 
                 bool needMonitor = _monitorEnabled || _clipSamples != null;
+                if (Interlocked.Exchange(ref _monitorDeviceDirtyFlag, 0) != 0 && monitorEndpointActive)
+                {
+                    monitorEndpoint?.Dispose();
+                    monitorEndpoint = null;
+                    monitorEndpointActive = false;
+                }
+
                 if (needMonitor && !monitorEndpointActive && !string.IsNullOrWhiteSpace(_monitorDeviceId))
                 {
                     if (_monitorDeviceId != _outputCableDeviceId)
