@@ -187,25 +187,16 @@ public partial class MainWindow : Window
 
         try { Icon = TrayIconBuilder.CreateWindowIcon(); } catch { }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 5, 0);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 0, 0);
         SystemVersionFooterText.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Safe Mic Recovery On";
         LblUpdateStatus.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Up to date";
         AboutVersionText.Text = $"Version {ver.Major}.{ver.Minor}.{ver.Build}";
-
-        _suppressUiEvents = true;
-        SettingsProviderCombo.ItemsSource = new[]
-        {
-            "Graphics Card (Recommended — Fastest)",
-            "Processor Only (CPU)"
-        };
-        _suppressUiEvents = false;
 
         LoadSavedConfiguration();
         SetupSystemTray();
         PopulateDevicesAndStartEngine();
 
         _audioEngine.DeviceTopologyChanged += OnHardwareTopologyChanged;
-        _audioEngine.Processor.AutoFailoverTriggered += OnAutoGpuFailoverTriggered;
         _hotkeyManager.HotkeyPressed += OnGlobalHotkeyPressed;
         ApplyConfiguredHotkeys();
 
@@ -328,11 +319,6 @@ public partial class MainWindow : Window
             _settings.ApplyPreset(_settings.ActivePreset);
         }
 
-        if (_settings.DeviceMode != InferenceDeviceMode.DirectMlGpu)
-        {
-            _audioEngine.Processor.SwitchInferenceDevice(_settings.DeviceMode);
-        }
-
         _audioEngine.GamingBufferMode = _settings.GamingBufferMode;
         _audioEngine.Processor.LoadSavedProfiles(_targetTseEnrollment, _targetEmbedding, _blockedEmbedding);
         _audioEngine.Processor.UpdateSettings(_settings);
@@ -415,9 +401,8 @@ public partial class MainWindow : Window
     {
         _recordingHotkeyTarget = null;
         _suppressUiEvents = true;
-        SettingsProviderCombo.SelectedIndex = _settings.DeviceMode == InferenceDeviceMode.DirectMlGpu ? 0 : 1;
         SettingsGamingBufferCheck.IsChecked = _settings.GamingBufferMode;
-        SettingsAutoFailoverCheck.IsChecked = _settings.AutoGpuFailover;
+        SettingsHybrid48kCheck.IsChecked = _settings.Hybrid48kStudioMode;
         SettingsEcoIdleCheck.IsChecked = _settings.EcoIdleGpuSleep;
         SettingsAutoUpdateCheck.IsChecked = _settings.AutoCheckUpdates;
         SettingsWhisperCheck.IsChecked = _settings.WhisperBoostEnabled;
@@ -480,67 +465,13 @@ public partial class MainWindow : Window
 
     private void RefreshProviderStatusText()
     {
-        bool autoFallback = _audioEngine.Processor.IsAutoGpuFallbackActive;
         bool ecoSleeping = _audioEngine.Processor.TseEngine.IsEcoSleeping;
-        bool usingGpu = !autoFallback && _audioEngine.Processor.TseEngine.IsRunningOnDirectMl;
+        bool hybridOn = _settings.Hybrid48kStudioMode && _audioEngine.Processor.DeepFilterNet.IsNativeLoaded;
+        string modeDesc = hybridOn ? "INT8 + 48 kHz Hybrid" : "INT8 VoxLock";
 
-        if (autoFallback)
-        {
-            LblProviderActiveStatus.Text = "Using Processor temporarily while game is heavy";
-        }
-        else if (usingGpu)
-        {
-            LblProviderActiveStatus.Text = ecoSleeping
-                ? "Graphics Card · Sleeping (Power Saver)"
-                : "Running on Graphics Card";
-        }
-        else
-        {
-            LblProviderActiveStatus.Text = "Running on Processor (CPU)";
-        }
-
-        ReturnToGpuBtn.Visibility = autoFallback ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void SettingsProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressUiEvents || SettingsProviderCombo.SelectedIndex < 0)
-            return;
-
-        var desired = SettingsProviderCombo.SelectedIndex == 0
-            ? InferenceDeviceMode.DirectMlGpu
-            : InferenceDeviceMode.Cpu;
-
-        if (desired == _settings.DeviceMode && !_audioEngine.Processor.IsAutoGpuFallbackActive)
-            return;
-
-        _settings.DeviceMode = desired;
-        _audioEngine.Processor.SwitchInferenceDevice(desired, isAutoFallback: false);
-        RefreshProviderStatusText();
-        SaveSettingsOnly();
-    }
-
-    private void OnAutoGpuFailoverTriggered(string msg)
-    {
-        Dispatcher.BeginInvoke(() =>
-        {
-            RefreshProviderStatusText();
-            if (_audioEngine.Processor.IsAutoGpuFallbackActive)
-                ShowHotkeyOsdIfEnabled("", "Heavy game detected — using Processor", AppleAmber);
-            else
-                ShowHotkeyOsdIfEnabled("", "Back on Graphics Card", AppleGreen);
-        });
-    }
-
-    private void ReturnToGpuBtn_Click(object sender, RoutedEventArgs e)
-    {
-        _settings.DeviceMode = InferenceDeviceMode.DirectMlGpu;
-        _suppressUiEvents = true;
-        SettingsProviderCombo.SelectedIndex = 0;
-        _suppressUiEvents = false;
-        _audioEngine.Processor.SwitchInferenceDevice(InferenceDeviceMode.DirectMlGpu, isAutoFallback: false);
-        RefreshProviderStatusText();
-        SaveSettingsOnly();
+        LblProviderActiveStatus.Text = ecoSleeping
+            ? $"Processor ({SimdDsp.SimdCapabilityLabel}) · Sleeping (Power Saver)"
+            : $"Processor ({SimdDsp.SimdCapabilityLabel}) · {modeDesc}";
     }
 
     private void SettingsGamingBufferCheck_Click(object sender, RoutedEventArgs e)
@@ -551,11 +482,12 @@ public partial class MainWindow : Window
         SaveSettingsOnly();
     }
 
-    private void SettingsAutoFailoverCheck_Click(object sender, RoutedEventArgs e)
+    private void SettingsHybrid48kCheck_Click(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        _settings.AutoGpuFailover = SettingsAutoFailoverCheck.IsChecked == true;
+        _settings.Hybrid48kStudioMode = SettingsHybrid48kCheck.IsChecked == true;
         _audioEngine.Processor.UpdateSettings(_settings);
+        RefreshProviderStatusText();
         SaveSettingsOnly();
     }
 
@@ -1302,13 +1234,12 @@ public partial class MainWindow : Window
             SettingsAutoSwitchMicCheck.IsChecked = _settings.AutoSwitchWindowsMic;
             SettingsOsdOverlayCheck.IsChecked = _settings.ShowHotkeyOsdOverlay;
             SettingsGamingBufferCheck.IsChecked = _settings.GamingBufferMode;
-            SettingsAutoFailoverCheck.IsChecked = _settings.AutoGpuFailover;
+            SettingsHybrid48kCheck.IsChecked = _settings.Hybrid48kStudioMode;
             SettingsEcoIdleCheck.IsChecked = _settings.EcoIdleGpuSleep;
             SettingsAutoUpdateCheck.IsChecked = _settings.AutoCheckUpdates;
             SettingsWhisperCheck.IsChecked = _settings.WhisperBoostEnabled;
             SettingsScreamTamerCheck.IsChecked = _settings.ClutchScreamTamer;
             SettingsClickShaverCheck.IsChecked = _settings.KeyboardClickShaver;
-            SettingsProviderCombo.SelectedIndex = _settings.DeviceMode == InferenceDeviceMode.DirectMlGpu ? 0 : 1;
 
             PresetMuzzleRadio.IsChecked = _settings.ActivePreset == IsolationPreset.FullMuzzle;
             PresetSelectiveRadio.IsChecked = _settings.ActivePreset == IsolationPreset.SelectiveHearing;

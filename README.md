@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.1.6/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
+  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.2.0/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
 </p>
 
 <h1 align="center">PipeDown</h1>
@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.6-0A84FF?style=for-the-badge&logo=github" alt="Release v1.1.6" />
+    <img src="https://img.shields.io/badge/Release-v1.2.0-0A84FF?style=for-the-badge&logo=github" alt="Release v1.2.0" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -24,9 +24,9 @@
 
 ---
 
-## Download PipeDown v1.1.6
+## Download PipeDown v1.2.0
 
-**[Download Latest Release (`v1.1.6`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.2.0`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |
@@ -40,9 +40,10 @@
 
 Standard noise suppression tools (Discord Krisp, NVIDIA Broadcast, RTX Voice) are trained to separate **speech from non-speech noise** like keyboards, fans, and street traffic. If you share a gaming room, desk, or streaming space with roommates, partners, or family, standard filters treat nearby conversation as valid speech and transmit it straight into your call.
 
-**PipeDown** solves this with a two-stage neural pipeline running locally in real time:
-1. **Locks onto your voice (`VoxLock v2 FP16`):** Extracts only your vocal timbre while attenuating other speakers and background room noise.
-2. **Optional Blocked-Voice Gate (`WeSpeaker CAM++`):** Enroll a specific person in the room so PipeDown clamps output to digital silence (`-∞ dB`) when only that person is talking, while preserving double-talk when both of you speak at once.
+**PipeDown** solves this with a hybrid 48 kHz neural pipeline running 100% locally on your CPU (zero GPU contention in games):
+1. **48 kHz Studio Single-Talk (`DeepFilterNet3`):** When you speak alone, native 48 kHz DeepFilterNet3 preserves full 24 kHz Nyquist studio mic clarity while stripping fans, AC, hiss, and desk noise.
+2. **Sample-Aligned Double-Talk Voice Lock (`VoxLock v2 INT8` + 91-Tap AVX2 Kaiser):** The instant another human voice speaks nearby, PipeDown crossfades seamlessly (`<= 1` sample phase alignment) into `VoxLock v2 INT8` (`MLAS` AVX2/VNNI) through a 91-tap AVX2/FMA Kaiser polyphase resampler (`>70 dB` stopband rejection, zero high-band room bleed).
+3. **Optional Blocked-Voice Gate (`WeSpeaker CAM++`):** Enroll a specific person in the room so PipeDown clamps output to digital silence (`-∞ dB`) when only that person is talking, while preserving double-talk when both of you speak at once.
 
 ---
 
@@ -60,10 +61,11 @@ PipeDown launches a **5-step Onboarding Guide** automatically on first run (and 
 
 ## Key Capabilities
 
-- **27M-Parameter `VoxLock v2 FP16` + Gaming Anti-Stutter & Zero-Watt Eco Idle:**
-  - Runs on a dedicated **High-Priority DX12 Async Compute DirectML queue** so 100%-load 3D games don't starve voice processing, with WASAPI I/O decoupled onto a Windows MMCSS **`Pro Audio`** thread.
-  - **Zero-Watt Power Saver (10s):** Pauses GPU dispatches after 10 seconds of room silence (displaying **`Sleeping · Power Saver`** on the Home status pill) so your GPU drops to deep `P8` idle power (`0%` load) when running 24/7 in the tray, waking instantaneously via a `32 ms` pre-roll buffer with zero clipped first syllables.
-  - Includes a toggleable **Smart Gaming Buffer** (`~85 ms` shock-absorber vs `~55 ms` Low-Latency), **Automatic GPU→CPU (AVX2) Failover** on extreme shader spikes, and **automatic idle return to GPU** once game load clears.
+- **Zero-GPU Pure CPU Architecture (`VoxLock v2 INT8` + `48 kHz DeepFilterNet3` Hybrid + Real `AVX2/FMA`):**
+  - Runs 100% on your CPU using upstream **`VoxLock v2 INT8`** (`chunk_int8.onnx`, mixed INT8 LSTMs + FP32 STFT mask ops on ONNX Runtime `MLAS` AVX2/VNNI) paired with native **48 kHz `DeepFilterNet3`** (`df.dll`), eliminating all DirectML GPU contention, WDDM scheduling jitter, and ~80 MB of DirectML bloat.
+  - Real C# **`Avx2` + `Fma`** hardware intrinsics accelerate the double-mirrored circular-buffer **91-tap Kaiser polyphase resampler** (`>70 dB` stopband at 8 kHz), WOLA overlap-add, RMS energy, and `CAM++` 512-pt FFT / Mel / cosine similarity loops.
+  - **Power Saver When Quiet (10s):** Pauses neural inference after 10 seconds of room silence (`0%` CPU load, zero busy-spin threads), waking instantaneously via a `32 ms` pre-roll buffer with zero clipped first syllables.
+  - Includes a toggleable **Smart Gaming Buffer** (`~85 ms` shock-absorber vs `~55 ms` Low-Latency) and **48 kHz Studio Voice Clarity (Hybrid)** mode in **Settings → System**.
 - **Gamer Voice Guard & Quick In-Game Controls:**
   - **Quick `Mute Mic` (Cough / Privacy):** Clickless 1-click **`Mute Mic`** button on Home, System Tray, and global in-game shortcut silences your outbound microphone across Discord and every game at once (distinct from **Pause Filtering**).
   - **Late-Night Whisper Boost:** 1-click **`Whisper`** button on the Home footer, System Tray, and global shortcut smoothly lifts quiet `-42 dBFS` late-night whispers up to clear Discord volume (`+20.5 dB` speech-gated lift + `2.65 kHz` articulation boost) without pumping room noise.
@@ -73,7 +75,7 @@ PipeDown launches a **5-step Onboarding Guide** automatically on first run (and 
   - **My Voice (Keep):** Ensembles a dynamic vocal-range mosaic (quiet, normal, and loud callouts) into `VoxLock v2` + `WeSpeaker CAM++` (`512-dim`) with live mic-mute & level coaching during the 6–15s read-aloud recording.
   - **Blocked Voice (Mute — up to 4 slots):** Use **`+ Add`** to arm multiple vocal tones (casual speech + loud yelling) or up to 4 nearby speakers, clamping single-talk interference via a `16 ms`-lookahead half-cosine envelope (`5 ms` attack, `80 ms` release) to pure IEEE `0.0f` silence.
   - **Auto-Tune Calibration & `.pipedown` Backup:** Automatically calculates optimal sensitivity and rejection thresholds from your enrolled profiles (with a 1-click **Auto-Tune** button in **Settings → Calibration**) and exports/imports portable `.pipedown` profile backups in **Settings → System**.
-  - **Double-Talk Preservation + `>7.5 kHz` Air Ducking:** Opens seamlessly when both people speak simultaneously while attenuating raw high-frequency room sibilants.
+  - **Double-Talk Preservation & Sample-Aligned Crossfade:** Keeps full 48 kHz `DeepFilterNet3` clarity during single-talk and smoothly crossfades (`<= 1` sample aligned) to `VoxLock v2 INT8` during double-talk with zero unfiltered high-band room bleed.
 - **SHA-256-Verified GitHub Auto-Updater & System Tray Power Controls:** Checks `api.github.com/repos/houseofbugs/PipeDown/releases/latest` (toggleable in **Settings → System**) and validates `SHA256SUMS.txt` before applying 1-click silent updates, plus full preset/mic/clamp switching right from the dark system tray menu.
 - **Plain-English Apple-Inspired Dark Interface, Smooth VU Meters & 4-Band Custom Vocal EQ:**
   - Compact Home window (`520×690`) written in everyday non-technical language with a **17-bar Live Voice Visualizer**, smooth VU-style meter ballistics, ~250 ms crossfading status pill, 3-way segmented presets, **Voices** card, echo-safe **`Listen`** auto-shutoff, and a 10-second **Compare Your Voice** sheet.
@@ -90,16 +92,16 @@ PipeDown launches a **5-step Onboarding Guide** automatically on first run (and 
 
 | Preset | Engine Pipeline | Use Case |
 | :--- | :--- | :--- |
-| **Polite Nod** | `68%` `VoxLock v2 FP16` + Dual-Speaker Blocked Clamp | Light suppression, warm natural vocal tone |
-| **Selective Hearing** *(Default)* | `88%` `VoxLock v2 FP16` + Dual-Speaker Blocked Clamp | Balanced vocal clarity and crisp nearby voice rejection |
-| **Full Muzzle** | `100%` `VoxLock v2 FP16` + `Xiph RNNoise v0.2` + Hard Clamp | Maximum isolation and aggressive background silence clamping |
+| **Polite Nod** | 48 kHz `DeepFilterNet3` Hybrid + `68%` `VoxLock v2 INT8` + Dual-Speaker Clamp | Full 48 kHz vocal tone with light crosstalk isolation |
+| **Selective Hearing** *(Default)* | 48 kHz `DeepFilterNet3` Hybrid + `88%` `VoxLock v2 INT8` + Dual-Speaker Clamp | Full 48 kHz studio voice solo + crisp nearby voice rejection |
+| **Full Muzzle** | `100%` `VoxLock v2 INT8` + `Xiph RNNoise v0.2` + Hard Clamp | Maximum strict target-only isolation and aggressive silence clamping |
 
 ---
 
 ## System Requirements
 
 - **OS:** Windows 10 or Windows 11 (64-bit / `x64`)
-- **GPU (Recommended):** DirectX 12 GPU (NVIDIA RTX / AMD Radeon / Intel Arc) for DirectML `FP16` Tensor Core acceleration; automatic AVX2 CPU fallback if unavailable
+- **CPU:** Modern x64 processor with AVX2 + FMA (zero GPU required — leaves 100% of your GPU free for games)
 - **Runtime:** None required for release binaries (`PipeDown_Setup.exe` and `PipeDown-Portable-win-x64.zip` are self-contained); `.NET 9 SDK` only if building from source
 
 ---
@@ -133,8 +135,8 @@ To verify and run safely:
   Yes. PipeDown uses the Microsoft WHQL-signed **VB-Audio Virtual Cable** driver rather than unsigned open-source test-signing drivers, so Secure Boot stays enabled and anti-cheats remain happy.
 - **What happens if my headset unplugs or goes to sleep?**
   PipeDown detects device state changes via `IMMNotificationClient`, outputs pure silence while waiting, and automatically rebinds when your mic wakes up — while preserving your CoreAudio restore journal in `%LOCALAPPDATA%\PipeDown\last_mic_state.json`.
-- **Do I need an NVIDIA GPU?**
-  No, though an NVIDIA RTX (or DX12) GPU keeps `VoxLock v2 FP16` under ~0.5% GPU load. PipeDown includes an automatic AVX2 CPU fallback selectable in **Settings → System**.
+- **Do I need a dedicated GPU?**
+  No! PipeDown v1.2.0 runs 100% on your CPU using ONNX Runtime `MLAS` AVX2/VNNI (`VoxLock v2 INT8`) + native 48 kHz `DeepFilterNet3` + C# `Avx2`/`Fma` DSP — leaving 100% of your graphics card free for games with zero GPU power wakeups.
 
 ---
 
@@ -146,7 +148,7 @@ Requires **.NET 9 SDK** on Windows x64:
 # Restore & build Release x64 with warnings as errors
 dotnet build .\PipeDown.csproj -c Release -warnaserror
 
-# Run built-in DirectML + Dual-Speaker Gate self-check
+# Run built-in AVX2/FMA + DeepFilterNet3 + VoxLock INT8 + Dual-Speaker Gate self-check
 Start-Process -FilePath .\bin\Release\net9.0-windows\win-x64\PipeDown.exe -ArgumentList "--check" -Wait -PassThru
 
 # Build public Portable ZIP, PipeDown_Setup.exe, and SHA256SUMS.txt into dist/
@@ -162,4 +164,4 @@ Outputs in `dist/`:
 
 ## License & Credits
 
-Created by **[Timothy Hoogland](https://timothyhoogland.com)** and released under the [MIT License](LICENSE). Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock), [WeSpeaker](https://github.com/wenet-e2e/wespeaker), [Xiph RNNoise](https://github.com/xiph/rnnoise), [ONNX Runtime DirectML](https://github.com/microsoft/onnxruntime), and [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). See [CREDITS.md](CREDITS.md) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+Created by **[Timothy Hoogland](https://timothyhoogland.com)** and released under the [MIT License](LICENSE). Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock), [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet), [WeSpeaker](https://github.com/wenet-e2e/wespeaker), [Xiph RNNoise](https://github.com/xiph/rnnoise), [ONNX Runtime](https://github.com/microsoft/onnxruntime), and [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). See [CREDITS.md](CREDITS.md) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).

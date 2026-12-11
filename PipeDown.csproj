@@ -14,9 +14,9 @@
     <ApplicationIcon>PipeDown.ico</ApplicationIcon>
     <RollForward>Major</RollForward>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>1.1.6</Version>
-    <AssemblyVersion>1.1.6.0</AssemblyVersion>
-    <FileVersion>1.1.6.0</FileVersion>
+    <Version>1.2.0</Version>
+    <AssemblyVersion>1.2.0.0</AssemblyVersion>
+    <FileVersion>1.2.0.0</FileVersion>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <Product>PipeDown</Product>
     <Company>PipeDown</Company>
@@ -32,7 +32,7 @@
     <None Remove="dist\**" />
     <Page Remove="Installer\**" />
     <Page Remove="dist\**" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.20.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.20.1" />
   </ItemGroup>
 
   <ItemGroup>
@@ -44,13 +44,19 @@
     <Content Include="PipeDown.ico" Link="PipeDown.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="Native\df.dll" Link="df.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <Content Include="Native\rnnoise.dll" Link="rnnoise.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="Models\enroll_fp16.onnx" Link="Models\enroll_fp16.onnx">
+    <Content Include="Models\enroll.onnx" Link="Models\enroll.onnx">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="Models\chunk_fp16.onnx" Link="Models\chunk_fp16.onnx">
+    <Content Include="Models\chunk_int8.onnx" Link="Models\chunk_int8.onnx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Models\DeepFilterNet3_onnx.tar.gz" Link="Models\DeepFilterNet3_onnx.tar.gz">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="Models\wespeaker_campp.onnx" Link="Models\wespeaker_campp.onnx">

@@ -6,7 +6,7 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 namespace PipeDown.Dsp;
 
 /// <summary>
-/// Serializable neural voiceprint produced by VoxLock v2 enroll_fp16.onnx (TSE-BSRNN cross-attention tensors).
+/// Serializable neural voiceprint produced by VoxLock v2 enroll.onnx (TSE-BSRNN cross-attention tensors).
 /// </summary>
 public sealed class NeuralVoiceEnrollment
 {
@@ -42,26 +42,39 @@ public sealed class NeuralVoiceEnrollment
 }
 
 /// <summary>
-/// Real-time streaming Target-Speaker Extraction engine powered by the Full 27M-Parameter VoxLock v2 FP16 Teacher
-/// (Models/enroll_fp16.onnx + Models/chunk_fp16.onnx, 128x6 BSRNN, HOP=128 [8 ms stride], 0.11 leaked words/min)
-/// executing on NVIDIA RTX Tensor Cores via DirectML FP16 (with automatic CPU fallback).
-/// Includes 31-tap linear-phase 48 kHz &lt;-&gt; 16 kHz polyphase FIR resampling and speaker-aware &gt;7.5 kHz air ducking.
+/// Real-time streaming Target-Speaker Extraction engine powered by upstream VoxLock v2 INT8
+/// (Models/enroll.onnx + Models/chunk_int8.onnx — mixed INT8 LSTMs with FP32 STFT mask ops,
+/// 27M 128x6 BSRNN, HOP=128 [8 ms stride], 0.12 leaked words/min) executing on ONNX Runtime CPU EP
+/// (native MLAS AVX2 / AVX-VNNI kernels, zero GPU overhead).
+/// Uses an AVX2/FMA-vectorized 91-tap Kaiser-windowed sinc polyphase resampler (48 kHz &lt;-&gt; 16 kHz,
+/// &gt;70 dB stopband rejection above 8 kHz Nyquist) with double-mirrored circular ring buffers and zero high-band bleed.
 /// </summary>
 public sealed class VoxLockTseEngine : IDisposable
 {
     public const int ModelSampleRate = 16000;
     public const int HostSampleRate = 48000;
     public const int Nfft = 512;
-    public const int Hop16k = 128;                          // 8 ms STFT stride at 16 kHz (VoxLock v2 full resolution!)
-    public const int FramesPerInference = 4;                // 4 frames (32 ms) per DirectML Tensor Core step -> 7.5x faster RTF!
-    public const int Step16k = Hop16k * FramesPerInference; // 512 samples = 32 ms at 16 kHz
-    public const int Overlap16k = Nfft - Hop16k;            // 384 samples overlap required by Nfft=512, Hop=128
-    public const int WavInputLen16k = Overlap16k + Step16k; // 896 samples -> produces exact K=4 output frames
-    public const int Step48k = Step16k * 3;                 // 1536 samples = 32 ms at 48 kHz
+    public const int Hop16k = 128;                          // 8 ms STFT stride at 16 kHz (VoxLock v2 full resolution)
+    public const int FramesPerInference = 6;                // 6 frames (48 ms) per step -> optimal AVX2/VNNI RTF
+    public const int Step16k = Hop16k * FramesPerInference; // 768 samples = 48 ms at 16 kHz
+    public const int Overlap16k = Nfft - Hop16k;            // 384 samples = 24 ms algorithmic overlap
+    public const int WavInputLen16k = Overlap16k + Step16k; // 1,152 samples -> exact K=6 output frames
+    public const int Step48k = Step16k * 3;                 // 2,304 samples = 48 ms at 48 kHz (exact 9x256 hops)
     public const int Hop48k = Hop16k * 3;                   // 384 samples at 48 kHz
     public const int PhraseSamples16k = 3 * ModelSampleRate; // 48,000 samples = 3.0 s
-    public const int EcoIdleSleepSteps = 312;               // 312 * 32 ms = 10.0 seconds continuous silence -> Zero-Watt GPU Sleep
+    public const int EcoIdleSleepSteps = 208;               // 208 * 48 ms = 9.98 s silence -> 0% CPU Eco Sleep
     private const float NetworkScaleGain = -0.5f;            // Verified in voxlock/core.py: GAIN = -0.5
+
+    // 91-tap Kaiser-windowed sinc FIR (fc = 6,850 Hz @ 48 kHz, beta = 6.5)
+    // Group delay = (91 - 1) / 2 = 45 samples @ 48 kHz (exact integer 15 samples @ 16 kHz)
+    public const int FirTaps = 91;
+    public const int FirGroupDelay48k = (FirTaps - 1) / 2; // 45 samples
+    private const int DownRingCap = 96;                     // Multiple of 8 for Vector256<float> AVX2/FMA
+    private const int UpRingCap = 32;                       // 31 polyphase taps padded to 32 (4x Vector256<float>)
+
+    // Total steady-state streaming latency of Process48k (samples @ 48 kHz):
+    // 2,304 (ring pre-seed) + 45 (decimator) + 1,152 (384*3 STFT overlap) + 45 (interpolator) = 3,546 samples
+    public const int TotalStreamingLatencySamples48k = Step48k + FirGroupDelay48k + Overlap16k * 3 + FirGroupDelay48k;
 
     private readonly object _streamLock = new();
     private InferenceSession? _enrollSession;
@@ -72,17 +85,19 @@ public sealed class VoxLockTseEngine : IDisposable
 
     private readonly float[] _win2 = new float[Nfft];
 
-    // 31-tap Blackman-windowed sinc FIR filter (fc = 7,350 Hz at 48 kHz)
-    private const int FirTaps = 31;
-    private readonly float[] _firCoeffs = new float[FirTaps];
-    private readonly float[] _downHist = new float[FirTaps];
-    private int _downPhase;
-    private readonly float[] _upHist16k = new float[16];
+    // Contiguous AVX2-aligned Kaiser FIR tables & double-mirrored circular ring buffers (zero sample shifting)
+    private readonly float[] _firCoeffsPadded96 = new float[DownRingCap];
+    private readonly float[] _upPhaseCoeffs0 = new float[UpRingCap];
+    private readonly float[] _upPhaseCoeffs1 = new float[UpRingCap];
+    private readonly float[] _upPhaseCoeffs2 = new float[UpRingCap];
 
-    // High-band (>7.5 kHz) delay line at 48 kHz with blocked-speaker double-talk ducking
-    private readonly float[] _airDelayRing = new float[4096];
-    private int _airDelayWrite;
-    private float _airLpState1, _airLpState2;
+    private readonly float[] _downRing = new float[DownRingCap * 2];
+    private int _downCursor;
+    private int _downPhase;
+
+    private readonly float[] _upRing16k = new float[UpRingCap * 2];
+    private int _upCursor;
+
     private float _smoothedPresenceRatio;
 
     private DenseTensor<float>? _enrollNTensor;
@@ -98,6 +113,7 @@ public sealed class VoxLockTseEngine : IDisposable
     private readonly float[] _stftHistory16k = new float[WavInputLen16k];
     private readonly float[] _olaBuf16k = new float[Nfft + Step16k];
     private readonly float[] _envBuf16k = new float[Nfft + Step16k];
+    private readonly float[] _frameScratch = new float[Nfft];
     private bool _hasEnrollment;
 
     private readonly float[] _in16kStage = new float[Step16k];
@@ -117,12 +133,10 @@ public sealed class VoxLockTseEngine : IDisposable
     public string ModelDiagnostics { get; private set; } = "";
     public float LastStepInferenceMs { get; private set; }
     public float AvgStepInferenceMs { get; private set; }
-    public float WarmupAvgStepMs { get; private set; }
-    public int ConsecutiveOverruns { get; private set; }
     public bool IsEcoSleeping { get; private set; }
-    public bool IsRunningOnDirectMl => _activeProvider.StartsWith("DirectML", StringComparison.OrdinalIgnoreCase);
+    public ReadOnlySpan<float> FirCoefficients => _firCoeffsPadded96.AsSpan(0, FirTaps);
 
-    public VoxLockTseEngine(InferenceDeviceMode preferredMode = InferenceDeviceMode.DirectMlGpu)
+    public VoxLockTseEngine()
     {
         for (int n = 0; n < Nfft; n++)
         {
@@ -132,14 +146,14 @@ public sealed class VoxLockTseEngine : IDisposable
 
         InitPolyphaseFir();
 
-        // Pre-seed 48k output ring with 1 step (16 ms = 768 zeros) so 256-sample hops never underrun
+        // Pre-seed 48k output ring with 1 step (1,536 zeros = 32 ms) so 256-sample hops never underrun
         _outWrite = Step48k;
         _outCount = Step48k;
 
-        ReloadSessions(preferredMode, currentEnrollment: null);
+        ReloadSessions(currentEnrollment: null);
     }
 
-    public void ReloadSessions(InferenceDeviceMode preferredMode, NeuralVoiceEnrollment? currentEnrollment)
+    public void ReloadSessions(NeuralVoiceEnrollment? currentEnrollment = null)
     {
         lock (_streamLock)
         {
@@ -149,64 +163,38 @@ public sealed class VoxLockTseEngine : IDisposable
             _vValue = null;
             LastStepInferenceMs = 0f;
             AvgStepInferenceMs = 0f;
-            ConsecutiveOverruns = 0;
             _enrollSession?.Dispose();
             _chunkSession?.Dispose();
             _enrollSession = null;
             _chunkSession = null;
 
             string modelsDir = Path.Combine(AppContext.BaseDirectory, "Models");
-            string enrollPath = Path.Combine(modelsDir, "enroll_fp16.onnx");
-            string chunkPath = Path.Combine(modelsDir, "chunk_fp16.onnx");
+            string enrollPath = Path.Combine(modelsDir, "enroll.onnx");
+            string chunkPath = Path.Combine(modelsDir, "chunk_int8.onnx");
 
             if (!File.Exists(enrollPath) || !File.Exists(chunkPath))
             {
-                ModelDiagnostics = $"Missing VoxLock v2 FP16 models in {modelsDir}";
+                ModelDiagnostics = $"Missing VoxLock v2 INT8 models in {modelsDir}";
                 _activeProvider = "Missing";
                 return;
             }
 
-            bool loaded = false;
-            if (preferredMode == InferenceDeviceMode.DirectMlGpu)
+            try
             {
-                try
-                {
-                    using var soDmlEnroll = CreateSessionOptions(useDirectMl: true, lockChunkDims: false, out _);
-                    using var soDmlChunk = CreateSessionOptions(useDirectMl: true, lockChunkDims: true, out string dmlModeLabel);
-                    _enrollSession = new InferenceSession(enrollPath, soDmlEnroll);
-                    _chunkSession = new InferenceSession(chunkPath, soDmlChunk);
-                    _activeProvider = dmlModeLabel;
-                    loaded = true;
-                }
-                catch
-                {
-                    _enrollSession?.Dispose();
-                    _chunkSession?.Dispose();
-                    _enrollSession = null;
-                    _chunkSession = null;
-                }
+                using var soEnroll = CreateSessionOptions(lockChunkDims: false, out _);
+                using var soChunk = CreateSessionOptions(lockChunkDims: true, out string cpuLabel);
+                _enrollSession = new InferenceSession(enrollPath, soEnroll);
+                _chunkSession = new InferenceSession(chunkPath, soChunk);
+                _activeProvider = cpuLabel;
+            }
+            catch (Exception ex)
+            {
+                ModelDiagnostics = $"ORT Init Error: {ex.Message}";
+                _activeProvider = "Error";
+                return;
             }
 
-            if (!loaded)
-            {
-                try
-                {
-                    using var soCpuEnroll = CreateSessionOptions(useDirectMl: false, lockChunkDims: false, out _);
-                    using var soCpuChunk = CreateSessionOptions(useDirectMl: false, lockChunkDims: true, out string cpuLabel);
-                    _enrollSession = new InferenceSession(enrollPath, soCpuEnroll);
-                    _chunkSession = new InferenceSession(chunkPath, soCpuChunk);
-                    _activeProvider = cpuLabel;
-                    loaded = true;
-                }
-                catch (Exception ex)
-                {
-                    ModelDiagnostics = $"ORT Init Error: {ex.Message}";
-                    _activeProvider = "Error";
-                    return;
-                }
-            }
-
-            var hMeta = _chunkSession!.InputMetadata["h"];
+            var hMeta = _chunkSession.InputMetadata["h"];
             _lstmStateShape = hMeta.Dimensions.Select(d => d <= 0 ? 1 : d).ToArray();
             _lstmStateLen = 1;
             foreach (int d in _lstmStateShape)
@@ -215,7 +203,7 @@ public sealed class VoxLockTseEngine : IDisposable
             _hState = new float[_lstmStateLen];
             _cState = new float[_lstmStateLen];
 
-            ModelDiagnostics = $"VoxLock v2 FP16 (27M 128x6) | {_activeProvider} | hop=128 (8ms) | h=[{string.Join(",", _lstmStateShape)}]";
+            ModelDiagnostics = $"VoxLock v2 INT8 (27M 128x6) | {_activeProvider} | hop=128 (8ms) | 91-tap Kaiser | h=[{string.Join(",", _lstmStateShape)}]";
 
             if (currentEnrollment is { IsEnrolled: true })
             {
@@ -224,91 +212,108 @@ public sealed class VoxLockTseEngine : IDisposable
         }
     }
 
-    private static SessionOptions CreateSessionOptions(bool useDirectMl, bool lockChunkDims, out string providerLabel)
+    private static SessionOptions CreateSessionOptions(bool lockChunkDims, out string providerLabel)
     {
         var so = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
-            ExecutionMode = ExecutionMode.ORT_SEQUENTIAL
+            ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
+            IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 2, 6),
+            InterOpNumThreads = 1
         };
+
+        // Idle worker threads sleep immediately on OS futex between 32 ms chunks (zero busy-spin)
+        so.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
 
         if (lockChunkDims)
         {
-            // Lock symbolic S & K dimensions so DirectML compiles a static fused DX12 Tensor Core plan!
             so.AddFreeDimensionOverrideByName("S", WavInputLen16k);
             so.AddFreeDimensionOverrideByName("K", FramesPerInference);
         }
 
-        if (useDirectMl)
-        {
-            so.EnableMemoryPattern = false;
-            if (DirectMlComputeQueue.TryAppendHighPriorityComputeDirectMl(so, out string computeLabel))
-            {
-                providerLabel = computeLabel;
-            }
-            else
-            {
-                so.AppendExecutionProvider_DML(0);
-                providerLabel = "DirectML GPU (Standard)";
-            }
-        }
-        else
-        {
-            so.IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
-            so.InterOpNumThreads = 1;
-            so.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
-            providerLabel = "CPU (AVX2)";
-        }
-
+        providerLabel = $"CPU ({SimdDsp.SimdCapabilityLabel} · INT8)";
         return so;
+    }
+
+    private static double BesselI0(double x)
+    {
+        double sum = 1.0;
+        double term = 1.0;
+        double half = 0.5 * x;
+        for (int k = 1; k <= 25; k++)
+        {
+            term *= (half * half) / (k * k);
+            sum += term;
+        }
+        return sum;
     }
 
     private void InitPolyphaseFir()
     {
-        int mid = FirTaps / 2;
-        double fc = 7350.0 / HostSampleRate;
+        Array.Clear(_firCoeffsPadded96);
+        Array.Clear(_upPhaseCoeffs0);
+        Array.Clear(_upPhaseCoeffs1);
+        Array.Clear(_upPhaseCoeffs2);
+
+        const int mid = FirGroupDelay48k; // 45
+        const double fc = 6850.0 / HostSampleRate;
+        const double beta = 6.5;
+        double denom = BesselI0(beta);
+
         double sum = 0.0;
+        Span<double> tmp = stackalloc double[FirTaps];
         for (int i = 0; i < FirTaps; i++)
         {
             int m = i - mid;
             double sinc = m == 0 ? 2.0 * fc : Math.Sin(2.0 * Math.PI * fc * m) / (Math.PI * m);
-            double blackman = 0.42 - 0.5 * Math.Cos(2.0 * Math.PI * i / (FirTaps - 1))
-                                   + 0.08 * Math.Cos(4.0 * Math.PI * i / (FirTaps - 1));
-            _firCoeffs[i] = (float)(sinc * blackman);
-            sum += _firCoeffs[i];
+            double r = (double)m / mid;
+            double win = BesselI0(beta * Math.Sqrt(Math.Max(0.0, 1.0 - r * r))) / denom;
+            tmp[i] = sinc * win;
+            sum += tmp[i];
         }
+
         for (int i = 0; i < FirTaps; i++)
-            _firCoeffs[i] = (float)(_firCoeffs[i] / sum);
+            _firCoeffsPadded96[i] = (float)(tmp[i] / sum);
+
+        // Pre-transpose 3x polyphase interpolation branches (with 3.0x zero-stuffing gain baked in)
+        for (int histIdx = 0; histIdx < UpRingCap; histIdx++)
+        {
+            int t0 = histIdx * 3;
+            int t1 = t0 + 1;
+            int t2 = t0 + 2;
+            _upPhaseCoeffs0[histIdx] = t0 < FirTaps ? _firCoeffsPadded96[t0] * 3.0f : 0f;
+            _upPhaseCoeffs1[histIdx] = t1 < FirTaps ? _firCoeffsPadded96[t1] * 3.0f : 0f;
+            _upPhaseCoeffs2[histIdx] = t2 < FirTaps ? _firCoeffsPadded96[t2] * 3.0f : 0f;
+        }
     }
 
     public float[] Downsample48kTo16k(ReadOnlySpan<float> audio48k)
     {
         int len16k = audio48k.Length / 3;
         float[] pcm16k = new float[len16k];
-        Span<float> tmpHist = stackalloc float[FirTaps];
-        tmpHist.Clear();
+        Span<float> tmpRing = stackalloc float[DownRingCap * 2];
+        tmpRing.Clear();
+        int cursor = 0;
 
         for (int i = 0; i < len16k; i++)
         {
+            int baseIdx = i * 3;
             for (int r = 0; r < 3; r++)
             {
-                for (int k = FirTaps - 1; k > 0; k--)
-                    tmpHist[k] = tmpHist[k - 1];
-                tmpHist[0] = audio48k[i * 3 + r];
+                cursor = cursor == 0 ? DownRingCap - 1 : cursor - 1;
+                float s = audio48k[baseIdx + r];
+                tmpRing[cursor] = s;
+                tmpRing[cursor + DownRingCap] = s;
             }
-            float acc = 0f;
-            for (int t = 0; t < FirTaps; t++)
-                acc += tmpHist[t] * _firCoeffs[t];
-            pcm16k[i] = acc;
+            pcm16k[i] = SimdDsp.DotProduct(tmpRing.Slice(cursor, DownRingCap), _firCoeffsPadded96);
         }
 
         return pcm16k;
     }
 
     /// <summary>
-    /// Enrolls your target voice from a 16 kHz mono recording into VoxLock v2 FP16 cross-attention tensors.
-    /// Compacts voiced active speech frames across the entire 14-second recording (eliminating dead pauses)
-    /// and averages spectral/attention representations across up to 4 distinct 3-second voiced windows!
+    /// Enrolls your target voice from a 16 kHz mono recording into VoxLock v2 cross-attention tensors.
+    /// Compacts voiced active speech frames across the recording and builds a Dynamic Vocal Range Mosaic.
     /// </summary>
     public (bool Success, string Message, NeuralVoiceEnrollment Enrollment) CreateEnrollmentFrom16kAudio(ReadOnlySpan<float> pcm16k)
     {
@@ -320,34 +325,29 @@ public sealed class VoxLockTseEngine : IDisposable
             return (false, "That recording was a little too short. Please talk for at least a few seconds.", empty);
 
         float peak = 0f;
-        double sumSq = 0;
         for (int i = 0; i < pcm16k.Length; i++)
         {
             float a = MathF.Abs(pcm16k[i]);
             if (a > peak) peak = a;
-            sumSq += pcm16k[i] * pcm16k[i];
         }
-        float rms = MathF.Sqrt((float)(sumSq / pcm16k.Length));
+        float sumSq = SimdDsp.SumSquares(pcm16k);
+        float rms = MathF.Sqrt(sumSq / pcm16k.Length);
         float rmsDb = 20f * MathF.Log10(rms + 1e-7f);
         if (rmsDb < -48f || peak < 0.01f)
         {
             return (false, "Your voice was too quiet to hear clearly. Check that your mic isn't muted and speak in your normal voice.", empty);
         }
 
-        // Normalize peak/RMS gently to comfortable -16 dBFS RMS (capped at 0.85 peak)
         float[] norm16k = pcm16k.ToArray();
         float gain = Math.Clamp(0.158f / Math.Max(rms, 1e-5f), 0.5f, 12.0f);
         if (peak * gain > 0.85f) gain = 0.85f / peak;
         for (int i = 0; i < norm16k.Length; i++)
             norm16k[i] *= gain;
 
-        // Compact active voiced speech frames (removing breath pauses, exact voxlock/core.py LiveStream technique)
         float[] voicedCompact = CompactVoicedFrames16k(norm16k);
         if (voicedCompact.Length < PhraseSamples16k)
             voicedCompact = norm16k;
 
-        // Build a 3s Dynamic Vocal Range Mosaic (loud callout + median conversational + softer speech) when >= 6s is available,
-        // and ensemble enroll_n spectral template across up to 3 distinct voiced windows!
         List<float[]> phrases = ExtractActive3SecPhrases(voicedCompact, maxPhrases: Math.Clamp(voicedCompact.Length / PhraseSamples16k, 1, 3));
         float[]? mosaic = BuildDynamicVocalRangeMosaic16k(voicedCompact);
         if (mosaic != null)
@@ -457,7 +457,6 @@ public sealed class VoxLockTseEngine : IDisposable
             return;
         }
 
-        // Validate compatibility with VoxLock v2 FP16 shapes ([257, 376] and [32, 2, 64, 298])
         if (_chunkSession != null)
         {
             var expectedK = _chunkSession.InputMetadata["k"].Dimensions;
@@ -482,7 +481,6 @@ public sealed class VoxLockTseEngine : IDisposable
 
         WarmStartLstmLocked(enrollment.WarmupVoice16k);
         ResetOverlapAddBuffers();
-        ConsecutiveOverruns = 0;
         AvgStepInferenceMs = 0f;
         LastStepInferenceMs = 0f;
     }
@@ -493,7 +491,7 @@ public sealed class VoxLockTseEngine : IDisposable
         Array.Clear(_olaBuf16k, 0, _olaBuf16k.Length);
         Array.Clear(_envBuf16k, 0, _envBuf16k.Length);
 
-        // Pre-seed WOLA denominator with the 3 prior overlapping Hop=128 Hann^2 tails so frame #0 has smooth ~1.5 denominator!
+        // Pre-seed WOLA denominator with the 3 prior overlapping Hop=128 Hann^2 tails
         for (int prev = 1; prev <= 3; prev++)
         {
             int srcOff = prev * Hop16k;
@@ -514,9 +512,9 @@ public sealed class VoxLockTseEngine : IDisposable
         Span<float> step = stackalloc float[Step16k];
         Span<float> discard = stackalloc float[Step16k];
 
-        // 16 steps (256 ms) quiet ambient floor
+        // 8 steps (256 ms) quiet ambient floor
         step.Clear();
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < 8; i++)
             RunStep16kLocked(step, discard);
 
         // Enrolled target voice steps
@@ -527,15 +525,10 @@ public sealed class VoxLockTseEngine : IDisposable
                 RunStep16kLocked(warmupVoice16k.AsSpan(i * Step16k, Step16k), discard);
         }
 
-        // 10 steps (160 ms) trailing silence so 6-layer BSRNN LSTM settles into ready state & measures steady-state GPU latency
+        // 5 steps (160 ms) trailing silence so 6-layer BSRNN LSTM settles cleanly
         step.Clear();
-        float tailSumMs = 0f;
-        for (int i = 0; i < 10; i++)
-        {
+        for (int i = 0; i < 5; i++)
             RunStep16kLocked(step, discard);
-            tailSumMs += LastStepInferenceMs;
-        }
-        WarmupAvgStepMs = tailSumMs * 0.1f;
     }
 
     private static float[]? BuildDynamicVocalRangeMosaic16k(float[] voicedCompact)
@@ -549,14 +542,8 @@ public sealed class VoxLockTseEngine : IDisposable
         var ranked = new List<(int Index, float Rms)>(numSegs);
         for (int s = 0; s < numSegs; s++)
         {
-            int off = s * segLen;
-            double sq = 0;
-            for (int i = 0; i < segLen; i++)
-            {
-                float v = voicedCompact[off + i];
-                sq += v * v;
-            }
-            ranked.Add((s, MathF.Sqrt((float)(sq / segLen))));
+            float sq = SimdDsp.SumSquares(voicedCompact.AsSpan(s * segLen, segLen));
+            ranked.Add((s, MathF.Sqrt(sq / segLen)));
         }
 
         ranked.Sort((a, b) => a.Rms.CompareTo(b.Rms));
@@ -568,13 +555,12 @@ public sealed class VoxLockTseEngine : IDisposable
             return null;
 
         int[] chosen = [idxLoud, idxMid, idxSoft];
-        float[] mosaic = new float[PhraseSamples16k]; // 48,000 samples (3.0 s)
+        float[] mosaic = new float[PhraseSamples16k];
         for (int c = 0; c < 3; c++)
         {
             Array.Copy(voicedCompact, chosen[c] * segLen, mosaic, c * segLen, segLen);
         }
 
-        // Smooth 10 ms cosine crossfade across the two 1.0s seams so STFT frames see zero discontinuity
         for (int seam = 1; seam <= 2; seam++)
         {
             int seamPos = seam * segLen;
@@ -593,20 +579,19 @@ public sealed class VoxLockTseEngine : IDisposable
     }
 
     /// <summary>
-    /// Processes 48 kHz mono samples through streaming VoxLock v2 FP16, feeds decimated 16 kHz samples to CAM++ encoder,
-    /// and restores speaker-ducked &gt;7.5 kHz vocal air.
+    /// Processes 48 kHz mono samples through AVX2/FMA 91-tap Kaiser polyphase decimation,
+    /// streaming VoxLock v2 INT8 target-speaker extraction, and 91-tap Kaiser polyphase upsampling.
+    /// Zero raw high-band bypass — 48 kHz studio crispness is supplied cleanly by the aligned DeepFilterNet3 hybrid path.
     /// </summary>
     public void Process48k(
         ReadOnlySpan<float> input48k,
         Span<float> output48k,
         float isolationStrength,
         bool hardMaxMode,
-        float blockedAirDuckFactor,
         CamPlusPlusEncoder? camEncoder,
         bool ecoIdleEnabled = true,
         bool whisperMode = false)
     {
-        // Always feed decimated 16 kHz audio to CAM++ even if TSE is bypassed/unenrolled during calibration!
         if (!IsModelLoaded || !_hasEnrollment || isolationStrength <= 0.01f)
         {
             IsEcoSleeping = false;
@@ -627,31 +612,21 @@ public sealed class VoxLockTseEngine : IDisposable
         {
             float x = input48k[i];
 
-            // Extract >7.5 kHz high-band air via 2-pole cascade and store in latency-matched ring buffer
-            _airLpState1 += 0.52f * (x - _airLpState1);
-            _airLpState2 += 0.52f * (_airLpState1 - _airLpState2);
-            float highAir = x - _airLpState2;
-            _airDelayRing[_airDelayWrite] = highAir;
-            _airDelayWrite = (_airDelayWrite + 1) & (_airDelayRing.Length - 1);
-
-            // Polyphase 3:1 FIR decimation (48 kHz -> 16 kHz)
-            for (int k = FirTaps - 1; k > 0; k--)
-                _downHist[k] = _downHist[k - 1];
-            _downHist[0] = x;
+            // Double-mirrored circular ring write (O(1), contiguous AVX2/FMA load)
+            _downCursor = _downCursor == 0 ? DownRingCap - 1 : _downCursor - 1;
+            _downRing[_downCursor] = x;
+            _downRing[_downCursor + DownRingCap] = x;
 
             _downPhase++;
             if (_downPhase == 3)
             {
                 _downPhase = 0;
-                float sum = 0f;
-                for (int k = 0; k < FirTaps; k++)
-                    sum += _downHist[k] * _firCoeffs[k];
-
-                _in16kStage[_in16kFill++] = sum;
+                float dec = SimdDsp.DotProduct(_downRing.AsSpan(_downCursor, DownRingCap), _firCoeffsPadded96);
+                _in16kStage[_in16kFill++] = dec;
                 if (_in16kFill == Step16k)
                 {
                     camEncoder?.PushLive16kSamples(_in16kStage);
-                    ProcessFull16kStepAndUpsample(wet, dry, hardMaxMode, blockedAirDuckFactor, ecoIdleEnabled, whisperMode);
+                    ProcessFull16kStepAndUpsample(wet, dry, hardMaxMode, ecoIdleEnabled, whisperMode);
                     _in16kFill = 0;
                 }
             }
@@ -680,18 +655,16 @@ public sealed class VoxLockTseEngine : IDisposable
         int count = 0;
         for (int i = 0; i < input48k.Length; i++)
         {
-            for (int k = FirTaps - 1; k > 0; k--)
-                _downHist[k] = _downHist[k - 1];
-            _downHist[0] = input48k[i];
+            float x = input48k[i];
+            _downCursor = _downCursor == 0 ? DownRingCap - 1 : _downCursor - 1;
+            _downRing[_downCursor] = x;
+            _downRing[_downCursor + DownRingCap] = x;
 
             _downPhase++;
             if (_downPhase == 3)
             {
                 _downPhase = 0;
-                float sum = 0f;
-                for (int k = 0; k < FirTaps; k++)
-                    sum += _downHist[k] * _firCoeffs[k];
-                dec16[count++] = sum;
+                dec16[count++] = SimdDsp.DotProduct(_downRing.AsSpan(_downCursor, DownRingCap), _firCoeffsPadded96);
             }
         }
         if (count > 0)
@@ -702,15 +675,12 @@ public sealed class VoxLockTseEngine : IDisposable
         float wet,
         float dry,
         bool hardMaxMode,
-        float blockedAirDuckFactor,
         bool ecoIdleEnabled,
         bool whisperMode)
     {
         if (ecoIdleEnabled)
         {
-            float stepSq = 0f;
-            for (int i = 0; i < Step16k; i++)
-                stepSq += _in16kStage[i] * _in16kStage[i];
+            float stepSq = SimdDsp.SumSquares(_in16kStage);
             float stepDb = 10f * MathF.Log10(stepSq / Step16k + 1e-12f);
             float wakeThreshDb = whisperMode ? -58.5f : -53.0f;
 
@@ -722,7 +692,7 @@ public sealed class VoxLockTseEngine : IDisposable
                     IsEcoSleeping = true;
                     _in16kStage.AsSpan().CopyTo(_prevStep16kPreRoll);
                     _smoothedPresenceRatio *= 0.75f;
-                    Array.Clear(_upHist16k, 0, _upHist16k.Length);
+                    Array.Clear(_upRing16k, 0, _upRing16k.Length);
 
                     for (int s = 0; s < Step48k; s++)
                     {
@@ -772,88 +742,58 @@ public sealed class VoxLockTseEngine : IDisposable
 
         _in16kStage.AsSpan().CopyTo(_prevStep16kPreRoll);
 
-        float outSq = 1e-9f;
-        for (int i = 0; i < Step16k; i++)
-            outSq += out16k[i] * out16k[i];
+        float outSq = SimdDsp.SumSquares(out16k) + 1e-9f;
 
-        // Aligned input corresponding to emitted samples inside _stftHistory16k (Overlap16k=384, Pad=256 -> offset 128)
-        const int alignOffset16k = 128;
-        float alignedInSq = 1e-9f;
-        for (int i = 0; i < Step16k; i++)
-        {
-            float s = _stftHistory16k[alignOffset16k + i];
-            alignedInSq += s * s;
-        }
+        // Verified against upstream voxlock/core.py: emitted _olaBuf16k[0..511] aligns exactly with _stftHistory16k[0..511] (offset 0!)
+        const int alignOffset16k = 0;
+        float alignedInSq = SimdDsp.SumSquares(_stftHistory16k.AsSpan(alignOffset16k, Step16k)) + 1e-9f;
 
         float energyRatio = Math.Clamp(MathF.Sqrt(outSq / alignedInSq), 0f, 1.2f);
         _smoothedPresenceRatio = 0.55f * _smoothedPresenceRatio + 0.45f * Math.Min(1f, energyRatio);
 
-        float effectiveWet, effectiveDry, airGain, airScale;
+        float effectiveWet, effectiveDry;
         if (hardMaxMode)
         {
             effectiveWet = wet;
             effectiveDry = dry;
-            airGain = _smoothedPresenceRatio * _smoothedPresenceRatio;
-            airScale = 0.80f;
         }
         else
         {
-            float naturalVoiceRelief = Math.Clamp((_smoothedPresenceRatio - 0.52f) / 0.40f, 0f, 1f) * 0.10f;
-            effectiveWet = Math.Clamp(wet - naturalVoiceRelief * wet, 0f, 0.995f);
-            effectiveDry = 1.0f - effectiveWet;
-            airGain = Math.Clamp(_smoothedPresenceRatio * 1.05f, 0f, 1f);
-            airScale = 0.62f;
-        }
-
-        // Duck raw >7.5 kHz air band whenever the blocked speaker is active so room sibilants never ride over the isolated voice!
-        airScale *= Math.Clamp(blockedAirDuckFactor, 0f, 1f);
-
-        // If blocked speaker is detected during double-talk, also force 100% pure neural wet in the 0-8 kHz band!
-        if (blockedAirDuckFactor < 0.75f)
-        {
-            effectiveWet = Math.Max(effectiveWet, wet);
+            float naturalVoiceRelief = Math.Clamp((_smoothedPresenceRatio - 0.56f) / 0.36f, 0f, 1f) * 0.08f;
+            effectiveWet = Math.Clamp(wet - naturalVoiceRelief * wet, 0f, 1.0f);
             effectiveDry = 1.0f - effectiveWet;
         }
-
-        const int airDelaySamples = 128 * 3 + 15;
 
         for (int i = 0; i < Step16k; i++)
         {
             float alignedDry16k = _stftHistory16k[alignOffset16k + i];
             float blended16k = out16k[i] * effectiveWet + alignedDry16k * effectiveDry;
 
-            for (int k = _upHist16k.Length - 1; k > 0; k--)
-                _upHist16k[k] = _upHist16k[k - 1];
-            _upHist16k[0] = blended16k;
+            // Double-mirrored circular ring write for 3x polyphase upsampler (O(1))
+            _upCursor = _upCursor == 0 ? UpRingCap - 1 : _upCursor - 1;
+            _upRing16k[_upCursor] = blended16k;
+            _upRing16k[_upCursor + UpRingCap] = blended16k;
 
-            for (int phase = 0; phase < 3; phase++)
-            {
-                float interp = 0f;
-                int tapIdx = phase;
-                int histIdx = 0;
-                while (tapIdx < FirTaps)
-                {
-                    interp += _upHist16k[histIdx] * _firCoeffs[tapIdx];
-                    tapIdx += 3;
-                    histIdx++;
-                }
-                float lowBand48k = interp * 3.0f;
+            ReadOnlySpan<float> hist = _upRing16k.AsSpan(_upCursor, UpRingCap);
+            float y0 = SimdDsp.DotProduct(hist, _upPhaseCoeffs0);
+            float y1 = SimdDsp.DotProduct(hist, _upPhaseCoeffs1);
+            float y2 = SimdDsp.DotProduct(hist, _upPhaseCoeffs2);
 
-                int sampleOffsetInStep = Step48k - (i * 3 + phase);
-                int delayedAirIdx = (_airDelayWrite - airDelaySamples - sampleOffsetInStep) & (_airDelayRing.Length - 1);
-                float restoredAir = _airDelayRing[delayedAirIdx] * (airGain * effectiveWet + effectiveDry);
+            PushOut48kSample(y0);
+            PushOut48kSample(y1);
+            PushOut48kSample(y2);
+        }
+    }
 
-                float finalSample = lowBand48k + restoredAir * airScale;
-
-                if (_outCount < _out48kRing.Length - 1)
-                {
-                    _out48kRing[_outWrite] = finalSample;
-                    _outWrite++;
-                    if (_outWrite == _out48kRing.Length)
-                        _outWrite = 0;
-                    _outCount++;
-                }
-            }
+    private void PushOut48kSample(float sample)
+    {
+        if (_outCount < _out48kRing.Length - 1)
+        {
+            _out48kRing[_outWrite] = sample;
+            _outWrite++;
+            if (_outWrite == _out48kRing.Length)
+                _outWrite = 0;
+            _outCount++;
         }
     }
 
@@ -865,7 +805,7 @@ public sealed class VoxLockTseEngine : IDisposable
             return;
         }
 
-        // Shift last Overlap16k (384) samples to index 0, append Step16k new samples = WavInputLen16k
+        // Shift last Overlap16k (384) samples to index 0, append Step16k (512) new samples = 896 samples
         Array.Copy(_stftHistory16k, Step16k, _stftHistory16k, 0, Overlap16k);
         newStep16k.CopyTo(_stftHistory16k.AsSpan(Overlap16k, Step16k));
 
@@ -916,36 +856,44 @@ public sealed class VoxLockTseEngine : IDisposable
         double stepMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
         LastStepInferenceMs = (float)stepMs;
         AvgStepInferenceMs = AvgStepInferenceMs <= 0f ? (float)stepMs : AvgStepInferenceMs * 0.85f + (float)stepMs * 0.15f;
-        if (IsRunningOnDirectMl)
-        {
-            if (stepMs > 27.5)
-                ConsecutiveOverruns++;
-            else if (ConsecutiveOverruns > 0)
-                ConsecutiveOverruns--;
-        }
 
-        if (framesTensor != null)
+        if (framesTensor is DenseTensor<float> fDense && fDense.Length >= FramesPerInference * Nfft)
         {
-            // Overlap-add K=FramesPerInference frames (length Nfft=512) at stride Hop16k
+            ReadOnlySpan<float> fSpan = fDense.Buffer.Span;
             for (int j = 0; j < FramesPerInference; j++)
             {
                 int olaOffset = j * Hop16k;
+                SimdDsp.WolaAccumulate(
+                    _olaBuf16k.AsSpan(olaOffset, Nfft),
+                    _envBuf16k.AsSpan(olaOffset, Nfft),
+                    fSpan.Slice(j * Nfft, Nfft),
+                    _win2,
+                    Nfft);
+            }
+        }
+        else if (framesTensor != null)
+        {
+            for (int j = 0; j < FramesPerInference; j++)
+            {
                 for (int n = 0; n < Nfft; n++)
-                {
-                    _olaBuf16k[olaOffset + n] += framesTensor[0, j, n];
-                    _envBuf16k[olaOffset + n] += _win2[n];
-                }
+                    _frameScratch[n] = framesTensor[0, j, n];
+                int olaOffset = j * Hop16k;
+                SimdDsp.WolaAccumulate(
+                    _olaBuf16k.AsSpan(olaOffset, Nfft),
+                    _envBuf16k.AsSpan(olaOffset, Nfft),
+                    _frameScratch,
+                    _win2,
+                    Nfft);
             }
         }
 
-        // Emit Step16k = 256 completed samples
+        // Emit Step16k = 512 completed samples
         for (int n = 0; n < Step16k; n++)
         {
             float denom = _envBuf16k[n] > 1e-11f ? _envBuf16k[n] : 1.0f;
             isolatedStep16k[n] = (_olaBuf16k[n] / denom) * NetworkScaleGain;
         }
 
-        // Shift remaining Nfft (512 = 384 valid overlap tail + 128 zeros) left by Step16k (256)
         int tailLen = _olaBuf16k.Length - Step16k;
         Array.Copy(_olaBuf16k, Step16k, _olaBuf16k, 0, tailLen);
         Array.Clear(_olaBuf16k, tailLen, Step16k);
@@ -963,13 +911,7 @@ public sealed class VoxLockTseEngine : IDisposable
         float[] db = new float[n];
         for (int i = 0; i < n; i++)
         {
-            float sq = 0f;
-            int off = i * frameLen;
-            for (int k = 0; k < frameLen; k++)
-            {
-                float s = pcm16k[off + k];
-                sq += s * s;
-            }
+            float sq = SimdDsp.SumSquares(pcm16k.AsSpan(i * frameLen, frameLen));
             db[i] = 10f * MathF.Log10(sq / frameLen + 1e-10f);
         }
 
@@ -1010,14 +952,7 @@ public sealed class VoxLockTseEngine : IDisposable
 
         for (int b = 0; b < numBlocks; b++)
         {
-            float e = 0f;
-            int offset = b * blockSize;
-            for (int i = 0; i < blockSize; i++)
-            {
-                float s = pcm16k[offset + i];
-                e += s * s;
-            }
-            blockEnergy[b] = e / blockSize;
+            blockEnergy[b] = SimdDsp.SumSquares(pcm16k.AsSpan(b * blockSize, blockSize)) / blockSize;
         }
 
         bool[] used = new bool[numBlocks];

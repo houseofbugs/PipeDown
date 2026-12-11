@@ -43,8 +43,16 @@ try {
     New-Item -ItemType Directory -Force -Path $tempPortable | Out-Null
     New-Item -ItemType Directory -Force -Path $tempOut | Out-Null
 
-    Write-Host "1. Publishing Self-Contained PipeDown (Release win-x64)..."
-    dotnet publish "$root\PipeDown.csproj" -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $tempPortable
+    $dotnetExe = 'dotnet'
+    $userDotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
+    if (Test-Path $userDotnet) {
+        $sdkCheck = & $dotnetExe --list-sdks 2>&1
+        if (-not ($sdkCheck | Where-Object { $_ -match '^9\.' })) {
+            $dotnetExe = $userDotnet
+        }
+    }
+    Write-Host "1. Publishing Self-Contained PipeDown (Release win-x64) using $dotnetExe..."
+    & $dotnetExe publish "$root\PipeDown.csproj" -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $tempPortable
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with code $LASTEXITCODE" }
 
     Remove-Item "$tempPortable\*.pdb", "$tempPortable\*.lib", "$tempPortable\DirectML.Debug.dll", "$tempPortable\selfcheck_report.txt" -Force -ErrorAction SilentlyContinue

@@ -281,17 +281,66 @@ public partial class App : System.Windows.Application
             }
             Log("[PipeDown Check] CoreAudioCrashJournal atomic write/read/clear verified OK.");
 
-            // 4. Verify DirectML FP16 VoxLock v2 + WeSpeaker CAM++ + locally compiled Xiph RNNoise v0.2
-            using var proc = new VoiceIsolationProcessor(InferenceDeviceMode.DirectMlGpu);
+            // 4. Verify CPU AVX2/VNNI VoxLock v2 INT8 + DeepFilterNet3 48 kHz + WeSpeaker CAM++ + Xiph RNNoise v0.2
+            using var proc = new VoiceIsolationProcessor();
+            Log($"[PipeDown Check] SIMD:  {SimdDsp.SimdCapabilityLabel} (Avx2+Fma={SimdDsp.IsAvx2FmaSupported})");
             Log($"[PipeDown Check] TSE:   {proc.TseEngine.ModelDiagnostics}");
+            Log($"[PipeDown Check] DFN3:  {proc.DeepFilterNet.Diagnostics}");
             Log($"[PipeDown Check] CAM++: {proc.CamEncoder.Diagnostics}");
             Log($"[PipeDown Check] RNNoise Native Loaded: {proc.RnNoise.IsNativeLoaded}");
 
-            if (!proc.TseEngine.IsModelLoaded || !proc.CamEncoder.IsLoaded || !proc.RnNoise.IsNativeLoaded)
+            if (!proc.TseEngine.IsModelLoaded || !proc.DeepFilterNet.IsNativeLoaded || !proc.CamEncoder.IsLoaded || !proc.RnNoise.IsNativeLoaded)
             {
                 Log("[PipeDown Check] FAILED: Neural or native engine failed to initialize!");
                 File.WriteAllText(reportPath, log.ToString());
                 return 2;
+            }
+
+            // 4a. Test A: Verify AVX2/FMA SIMD dot-product numerical parity against scalar reference on non-8-aligned length (517)
+            var rng = new Random(42);
+            float[] simdA = new float[517];
+            float[] simdB = new float[517];
+            for (int i = 0; i < simdA.Length; i++)
+            {
+                simdA[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+                simdB[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+            }
+            float simdDot = SimdDsp.DotProduct(simdA, simdB);
+            float scalarDot = SimdDsp.DotProductScalar(simdA, simdB);
+            float dotErr = MathF.Abs(simdDot - scalarDot);
+            Log($"[PipeDown Check] SIMD DotProduct Parity (N=517): SIMD={simdDot:F6} vs Scalar={scalarDot:F6} | Err={dotErr:E2}");
+            if (dotErr > 1e-4f)
+            {
+                Log("[PipeDown Check] FAILED: SIMD DotProduct parity error exceeded 1e-4!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 15;
+            }
+
+            // 4b. Test B: Verify 91-tap Kaiser FIR frequency response (flat @ 6 kHz, <= -40 dB @ 8 kHz Nyquist, <= -68 dB @ 8.5/12 kHz)
+            static double EvalFirDb(ReadOnlySpan<float> h, double freqHz)
+            {
+                int mid = (h.Length - 1) / 2;
+                double w = 2.0 * Math.PI * freqHz / 48000.0;
+                double re = 0.0, im = 0.0;
+                for (int i = 0; i < h.Length; i++)
+                {
+                    double ang = w * (i - mid);
+                    re += h[i] * Math.Cos(ang);
+                    im -= h[i] * Math.Sin(ang);
+                }
+                return 20.0 * Math.Log10(Math.Sqrt(re * re + im * im) + 1e-12);
+            }
+            var fir = proc.TseEngine.FirCoefficients;
+            double db6k = EvalFirDb(fir, 6000.0);
+            double db8k = EvalFirDb(fir, 8000.0);
+            double db8500 = EvalFirDb(fir, 8500.0);
+            double db12k = EvalFirDb(fir, 12000.0);
+            Log($"[PipeDown Check] 91-Tap Kaiser FIR: 6kHz={db6k:F2} dB | 8kHz={db8k:F2} dB | 8.5kHz={db8500:F2} dB | 12kHz={db12k:F2} dB");
+            if (Math.Abs(db6k) > 0.35 || db8k > -40.0 || db8500 > -68.0 || db12k > -68.0)
+            {
+                Log("[PipeDown Check] FAILED: 91-tap Kaiser FIR stopband/passband check failed!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 16;
             }
 
             // Synthesize two distinct harmonic voice-like signals (~225 Hz vs ~106 Hz with distinct formant envelopes)
@@ -396,9 +445,102 @@ public partial class App : System.Windows.Application
             var (blockedSelfT, blockedSelfB) = proc.CamEncoder.Evaluate16kWindowImmediate(proc.TseEngine.Downsample48kTo16k(blockedDesk48k.AsSpan(0, 48000)));
             Log($"[PipeDown Check] CAM++ Cross-Cosine={crossCos:F3} | On Target: S_target={targetSelfT:F3}, S_blocked={targetSelfB:F3} | On Blocked: S_target={blockedSelfT:F3}, S_blocked={blockedSelfB:F3}");
 
-            // 5. Benchmark 2.0 seconds of Full Muzzle (VoxLock v2 FP16 + RNNoise + DualSpeakerGate) streaming speed & -inf dB Clamp!
+            // 4c. Test C: Verify zero high-band air bleed on pure VoxLock path (10.5 kHz tone must be attenuated > 55 dB)
+            {
+                using var bleedVox = new VoxLockTseEngine();
+                bleedVox.ApplyEnrollment(targetEnr.TargetTse);
+                float[] hfTone = new float[48000];
+                for (int i = 0; i < hfTone.Length; i++)
+                    hfTone[i] = 0.25f * MathF.Sin(2.0f * MathF.PI * 10500.0f * i / 48000.0f);
+                float[] hfOut = new float[48000];
+                for (int pos = 0; pos + 256 <= hfTone.Length; pos += 256)
+                    bleedVox.Process48k(hfTone.AsSpan(pos, 256), hfOut.AsSpan(pos, 256), 1.0f, true, null, ecoIdleEnabled: false);
+                float inRmsHf = MathF.Sqrt(SimdDsp.SumSquares(hfTone.AsSpan(24000, 20000)) / 20000f);
+                float outRmsHf = MathF.Sqrt(SimdDsp.SumSquares(hfOut.AsSpan(24000, 20000)) / 20000f);
+                float attenHfDb = 20f * MathF.Log10((inRmsHf + 1e-9f) / (outRmsHf + 1e-9f));
+                Log($"[PipeDown Check] Pure VoxLock Zero Air-Bleed (10.5 kHz): Attenuation={attenHfDb:F1} dB (Expected > 55 dB)");
+                if (attenHfDb < 55f)
+                {
+                    Log("[PipeDown Check] FAILED: Unexpected high-band (>8 kHz) bleed through VoxLock path!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 17;
+                }
+            }
+
+            // 4d. Test D: Verify DeepFilterNet3 48 kHz broadband noise suppression (>=18 dB) + >8.5 kHz studio air preservation
+            {
+                using var dfnTest = new DeepFilterNet3Filter(26.0f);
+                float[] noiseIn = new float[48000];
+                float[] noiseOut = new float[48000];
+                var nRng = new Random(1337);
+                for (int i = 0; i < noiseIn.Length; i++)
+                    noiseIn[i] = (float)((nRng.NextDouble() * 2.0 - 1.0) * 0.08);
+                for (int pos = 0; pos + 256 <= noiseIn.Length; pos += 256)
+                    dfnTest.Process(noiseIn.AsSpan(pos, 256), noiseOut.AsSpan(pos, 256), 1.0f, ecoSleeping: false);
+                float nInRms = MathF.Sqrt(SimdDsp.SumSquares(noiseIn.AsSpan(24000, 20000)) / 20000f);
+                float nOutRms = MathF.Sqrt(SimdDsp.SumSquares(noiseOut.AsSpan(24000, 20000)) / 20000f);
+                float nAttenDb = 20f * MathF.Log10((nInRms + 1e-9f) / (nOutRms + 1e-9f));
+
+                // Clean target voice + gentle speech-modulated upper vocal air (9.6 kHz + 11.4 kHz) on a fresh DFN3 instance
+                using var dfnVoiceTest = new DeepFilterNet3Filter(26.0f);
+                float[] airVoice = new float[48000];
+                float[] airVoiceOut = new float[48000];
+                float[] voxAirOut = new float[48000];
+                for (int i = 0; i < airVoice.Length; i++)
+                {
+                    double t = i / 48000.0;
+                    double env = 0.65 + 0.35 * Math.Sin(2.0 * Math.PI * 3.4 * t);
+                    double hfFormant = 0.018 * Math.Sin(2.0 * Math.PI * 9600.0 * t) + 0.014 * Math.Sin(2.0 * Math.PI * 11400.0 * t);
+                    airVoice[i] = (float)(targetSpeech48k[i] + env * hfFormant);
+                }
+
+                using var cmpVox = new VoxLockTseEngine();
+                cmpVox.ApplyEnrollment(targetEnr.TargetTse);
+                for (int pos = 0; pos + 256 <= airVoice.Length; pos += 256)
+                {
+                    dfnVoiceTest.Process(airVoice.AsSpan(pos, 256), airVoiceOut.AsSpan(pos, 256), 1.0f, ecoSleeping: false);
+                    cmpVox.Process48k(airVoice.AsSpan(pos, 256), voxAirOut.AsSpan(pos, 256), 1.0f, true, null, ecoIdleEnabled: false);
+                }
+                float voiceOutRms = MathF.Sqrt(SimdDsp.SumSquares(airVoiceOut.AsSpan(24000, 20000)) / 20000f);
+                // Exact DFT magnitude projection at 9,600 Hz (zero skirt leakage from the 2,450 Hz vocal formant)
+                static double MeasureToneAmp(ReadOnlySpan<float> buf, int start, int count, double freqHz)
+                {
+                    double c = 0.0, s = 0.0;
+                    double w = 2.0 * Math.PI * freqHz / 48000.0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        double x = buf[start + i];
+                        double ang = w * (start + i);
+                        c += x * Math.Cos(ang);
+                        s += x * Math.Sin(ang);
+                    }
+                    return 2.0 * Math.Sqrt(c * c + s * s) / count;
+                }
+                double dfn9600 = MeasureToneAmp(airVoiceOut, 24000, 20000, 9600.0);
+                double vox9600 = MeasureToneAmp(voxAirOut, 24000, 20000, 9600.0);
+                Log($"[PipeDown Check] DeepFilterNet3 48 kHz: WhiteNoiseAtten={nAttenDb:F1} dB (>=18 dB) | VoiceOutRms={voiceOutRms:F4} | 9.6kHz DFN3={dfn9600:F6} vs VoxLock={vox9600:F6} | LSNR={dfnVoiceTest.LastLocalSnrDb:F1} dB");
+                if (nAttenDb < 18.0f || voiceOutRms < 0.03f || dfn9600 < 0.0003 || dfn9600 <= vox9600 * 20.0)
+                {
+                    Log("[PipeDown Check] FAILED: DeepFilterNet3 48 kHz noise suppression or high-band preservation check failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 18;
+                }
+            }
+
+            // 4e. Test E: Verify exact <= 2 sample cross-correlation phase alignment between aligned DeepFilterNet3 & VoxLockTseEngine
+            int measuredLag = VoiceIsolationProcessor.MeasureDifferentialLagSamples(targetEnr.TargetTse, targetSpeech48k);
+            Log($"[PipeDown Check] Hybrid Crossfade Phase Alignment (DFN3 vs VoxLock): Lag={measuredLag} samples @ 48 kHz (Expected |lag| <= 2)");
+            if (Math.Abs(measuredLag) > 2)
+            {
+                Log($"[PipeDown Check] FAILED: Hybrid crossfade alignment lag={measuredLag} exceeds +/-2 samples!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 19;
+            }
+
+            // 5. Benchmark 1.0 second of Hybrid 48 kHz (DeepFilterNet3 + VoxLock v2 INT8 + CAM++ + DualSpeakerGate) streaming speed!
             var cfg = new FilterSettings();
-            cfg.ApplyPreset(IsolationPreset.FullMuzzle);
+            cfg.ApplyPreset(IsolationPreset.SelectiveHearing);
+            cfg.Hybrid48kStudioMode = true;
             cfg.BlockedVoiceEnabled = true;
             proc.UpdateSettings(cfg);
 
@@ -409,7 +551,13 @@ public partial class App : System.Windows.Application
             long elapsedTicks = Stopwatch.GetTimestamp() - t0;
             double wallMs = elapsedTicks * 1000.0 / Stopwatch.Frequency;
             double rtf = wallMs / 1000.0;
-            Log($"[PipeDown Check] 1000 ms Full Muzzle ({proc.TseEngine.ActiveProvider}, AvgStep={proc.TseEngine.AvgStepInferenceMs:F2} ms) took {wallMs:F2} ms wall time (RTF={rtf:F4})");
+            Log($"[PipeDown Check] 1000 ms 48 kHz Hybrid ({proc.TseEngine.ActiveProvider}, AvgStep={proc.TseEngine.AvgStepInferenceMs:F2} ms) took {wallMs:F2} ms wall time (RTF={rtf:F4})");
+            if (rtf > 0.75)
+            {
+                Log($"[PipeDown Check] FAILED: CPU INT8 real-time factor RTF={rtf:F4} exceeded 0.75!");
+                File.WriteAllText(reportPath, log.ToString());
+                return 20;
+            }
 
             // Test DualSpeakerGate hard -inf dB single-talk clamp directly
             var gateTest = new DualSpeakerGate();

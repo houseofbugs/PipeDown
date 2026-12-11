@@ -18,8 +18,8 @@ public enum MicrophoneType
 
 public enum InferenceDeviceMode
 {
-    DirectMlGpu = 0, // NVIDIA RTX Tensor Cores via Windows DX12 DirectML
-    Cpu = 1          // Multi-core AVX2 CPU fallback
+    DirectMlGpu = 0, // Legacy setting value retained for settings.json backwards compatibility
+    Cpu = 1          // Native AVX2 / AVX-VNNI CPU execution (default)
 }
 
 public enum VoiceTonePreset
@@ -36,10 +36,13 @@ public sealed class FilterSettings
     public bool FilterEnabled { get; set; } = true;
     public IsolationPreset ActivePreset { get; set; } = IsolationPreset.SelectiveHearing;
     public MicrophoneType MicType { get; set; } = MicrophoneType.Headset;
-    public InferenceDeviceMode DeviceMode { get; set; } = InferenceDeviceMode.DirectMlGpu;
+    public InferenceDeviceMode DeviceMode { get; set; } = InferenceDeviceMode.Cpu;
 
-    /// <summary>0..1: Strength of VoxLock v2 FP16 TSE-BSRNN neural target-speaker extraction.</summary>
+    /// <summary>0..1: Strength of VoxLock v2 INT8 TSE-BSRNN neural target-speaker extraction.</summary>
     public float NeuralVoiceIsolation { get; set; } = 0.88f;
+
+    /// <summary>Native 48 kHz DeepFilterNet3 hybrid studio clarity mode (crossfades to VoxLock INT8 on double-talk/crosstalk).</summary>
+    public bool Hybrid48kStudioMode { get; set; } = true;
 
     /// <summary>Secondary Xiph RNNoise neural post-filter — enabled in Full Muzzle mode.</summary>
     public bool AiRnNoiseEnabled { get; set; } = false;
@@ -77,7 +80,7 @@ public sealed class FilterSettings
 
     /// <summary>
     /// Cosine similarity threshold (0.15 .. 0.75) on CAM++ embedding above which the blocked speaker triggers the -inf dB single-talk clamp
-    /// (and ducks >7.5 kHz raw air bleed during double-talk).
+    /// (and crossfades from 48 kHz DeepFilterNet3 into VoxLock INT8 during double-talk).
     /// </summary>
     public float BlockedVoiceThreshold { get; set; } = 0.36f;
 

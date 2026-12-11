@@ -6,17 +6,24 @@ PipeDown is distributed under the MIT License (Copyright (c) 2026 houseofbugs).
 It incorporates or interfaces with the following open-source components,
 neural network weights, and runtimes:
 
-  1. VoxLock v2 FP16, REAL-TSE / WeSep & WeSpeaker CAM++ Models
-     (Models/enroll_fp16.onnx, Models/chunk_fp16.onnx, Models/wespeaker_campp.onnx)
+  1. VoxLock v2 INT8, REAL-TSE / WeSep & WeSpeaker CAM++ Models
+     (Models/enroll.onnx, Models/chunk_int8.onnx, Models/wespeaker_campp.onnx)
      - License: Apache License, Version 2.0
 
-  2. Xiph.Org RNNoise Neural Denoiser (rnnoise.dll — compiled from Xiph C source)
+  2. DeepFilterNet3 v0.5.6 Native 48 kHz Engine & Model
+     (Native/df.dll — compiled from official Rikorose/DeepFilterNet v0.5.6 Rust C-API;
+      Models/DeepFilterNet3_onnx.tar.gz)
+     - Copyright (c) Hendrik Schröter and DeepFilterNet Contributors
+     - Repository: https://github.com/Rikorose/DeepFilterNet
+     - License: Dual-licensed under MIT License or Apache License, Version 2.0
+
+  3. Xiph.Org RNNoise Neural Denoiser (rnnoise.dll — compiled from Xiph C source)
      - License: BSD 3-Clause License
 
-  3. Microsoft ONNX Runtime & DirectML (Microsoft.ML.OnnxRuntime.DirectML)
+  4. Microsoft ONNX Runtime (Microsoft.ML.OnnxRuntime)
      - License: MIT License
 
-  4. VB-Audio Virtual Cable (Not bundled; downloaded only on user confirmation)
+  5. VB-Audio Virtual Cable (Not bundled; downloaded only on user confirmation)
      - Official Website: https://vb-audio.com/Cable/
 
 ================================================================================
@@ -24,9 +31,11 @@ neural network weights, and runtimes:
 ================================================================================
 
 Components:
-  - Models/enroll_fp16.onnx
-  - Models/chunk_fp16.onnx
+  - Models/enroll.onnx
+  - Models/chunk_int8.onnx
   - Models/wespeaker_campp.onnx
+  - Native/df.dll (DeepFilterNet3 v0.5.6 libDF C-API)
+  - Models/DeepFilterNet3_onnx.tar.gz
 
 Upstream Projects & Authors:
   - VoxLock: https://github.com/arbazsiddiqui/voxlock

@@ -994,16 +994,11 @@
                             <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Margin="0,0,0,14">
                                 <StackPanel>
                                     <StackPanel Margin="16,14">
-                                        <TextBlock Text="Where Voice Filtering Runs" FontSize="12.8" FontWeight="SemiBold" Foreground="#F5F5F7" Margin="0,0,0,8"/>
-                                        <ComboBox x:Name="SettingsProviderCombo" Style="{StaticResource AppleComboBoxStyle}"
-                                                  ToolTip="Your graphics card runs voice filtering fastest with almost zero processor load"
-                                                  SelectionChanged="SettingsProviderCombo_SelectionChanged" Margin="0,0,0,10"/>
+                                        <TextBlock Text="Voice Processing Engine" FontSize="12.8" FontWeight="SemiBold" Foreground="#F5F5F7" Margin="0,0,0,6"/>
                                         <Grid>
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
-                                                <TextBlock x:Name="LblProviderActiveStatus" Text="Using Graphics Card" FontSize="11.3" Foreground="#8E8E93" VerticalAlignment="Center"/>
-                                                <Button x:Name="ReturnToGpuBtn" Style="{StaticResource AppleLinkButtonStyle}" Content="Switch Back to Graphics Card"
-                                                        FontSize="11.3" Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"
-                                                        Click="ReturnToGpuBtn_Click"/>
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                                                <TextBlock x:Name="LblProviderActiveStatus" Text="Processor · AVX2 + FMA (INT8 + 48 kHz Hybrid)" FontSize="11.5" Foreground="#D1D1D6" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Runs 100% on your CPU — zero graphics card load or game stutter" FontSize="11.0" Foreground="#8E8E93" Margin="0,2,0,0"/>
                                             </StackPanel>
                                             <TextBlock x:Name="PerfBadgeText" Text="0.3% CPU" FontSize="11.3" FontWeight="SemiBold" Foreground="#30D158" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                         </Grid>
@@ -1025,12 +1020,12 @@
 
                                     <Grid Margin="15,13">
                                         <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                            <TextBlock Text="Auto-Switch During Max Graphics Load" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
-                                            <TextBlock Text="Uses your processor temporarily if a game maxes out your graphics card" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                            <TextBlock Text="48 kHz Studio Voice Clarity (Hybrid)" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock Text="Keeps full 48 kHz crispness solo; crossfades to deep voice lock when others talk" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
                                         </StackPanel>
-                                        <CheckBox x:Name="SettingsAutoFailoverCheck" Style="{StaticResource AppleSmallToggleSwitchStyle}" IsChecked="True"
-                                                  ToolTip="Automatically keeps your voice smooth if your graphics card hits 100%, then switches back when things calm down"
-                                                  HorizontalAlignment="Right" VerticalAlignment="Center" Click="SettingsAutoFailoverCheck_Click"/>
+                                        <CheckBox x:Name="SettingsHybrid48kCheck" Style="{StaticResource AppleSmallToggleSwitchStyle}" IsChecked="True"
+                                                  ToolTip="Uses native 48 kHz DeepFilterNet3 when you speak alone and sample-aligned VoxLock INT8 during crosstalk"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Center" Click="SettingsHybrid48kCheck_Click"/>
                                     </Grid>
 
                                     <Border Height="1" Background="#12FFFFFF" Margin="15,0"/>
@@ -1038,10 +1033,10 @@
                                     <Grid Margin="15,13">
                                         <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                             <TextBlock Text="Power Saver When Quiet" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
-                                            <TextBlock Text="Rests your graphics card after 10 seconds of silence and wakes instantly" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                            <TextBlock Text="Drops processor load to 0% after 10 seconds of silence and wakes instantly" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="SettingsEcoIdleCheck" Style="{StaticResource AppleSmallToggleSwitchStyle}" IsChecked="True"
-                                                  ToolTip="Uses zero graphics power while nobody is talking without cutting off your first word"
+                                                  ToolTip="Uses virtually zero CPU while nobody is talking without cutting off your first word"
                                                   HorizontalAlignment="Right" VerticalAlignment="Center" Click="SettingsEcoIdleCheck_Click"/>
                                     </Grid>
                                 </StackPanel>
@@ -1115,7 +1110,7 @@
                                     <Grid Margin="15,12">
                                         <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                             <TextBlock Text="App Updates" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
-                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.1.6 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.2.0 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <Button x:Name="CheckUpdatesBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="11,6" FontSize="11.5"
                                                 Content="Check Now" ToolTip="Check online for a newer version of PipeDown"
@@ -1126,7 +1121,7 @@
                             </Border>
 
                             <Grid Margin="4,4,4,0">
-                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.1.6 · Safe Mic Recovery On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.2.0 · Safe Mic Recovery On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
                                 <Button Style="{StaticResource AppleDangerTextButtonStyle}" Content="Quit PipeDown"
                                         ToolTip="Close PipeDown completely and switch Windows back to your normal mic"
                                         HorizontalAlignment="Right" VerticalAlignment="Center" Click="FullExitButton_Click"/>
@@ -1146,7 +1141,7 @@
                                     </Border>
 
                                     <TextBlock Text="PipeDown" FontSize="20" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Center"/>
-                                    <TextBlock x:Name="AboutVersionText" Text="Version 1.1.6" FontSize="12" Foreground="#8E8E93"
+                                    <TextBlock x:Name="AboutVersionText" Text="Version 1.2.0" FontSize="12" Foreground="#8E8E93"
                                                HorizontalAlignment="Center" Margin="0,3,0,10"/>
                                     <TextBlock Text="Keeps your voice crystal clear in Discord and games while blocking other people talking in the same room — running 100% privately on your PC."
                                                FontSize="12" Foreground="#AEAEB2" TextAlignment="Center" TextWrapping="Wrap" LineHeight="17.5" MaxWidth="390"/>
@@ -1193,7 +1188,7 @@
                                     </Grid>
                                     <Grid Margin="0,0,0,6">
                                         <TextBlock Text="Open-Source Voice AI" FontSize="11.8" Foreground="#8E8E93"/>
-                                        <TextBlock Text="VoxLock, WeSpeaker &amp; Xiph RNNoise" FontSize="11.8" Foreground="#D1D1D6" HorizontalAlignment="Right"/>
+                                        <TextBlock Text="VoxLock INT8, DeepFilterNet3 48 kHz, WeSpeaker &amp; RNNoise" FontSize="11.8" Foreground="#D1D1D6" HorizontalAlignment="Right"/>
                                     </Grid>
                                     <Grid>
                                         <TextBlock Text="Virtual Mic Driver" FontSize="11.8" Foreground="#8E8E93" VerticalAlignment="Center"/>

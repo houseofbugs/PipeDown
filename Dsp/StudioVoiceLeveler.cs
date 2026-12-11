@@ -16,15 +16,17 @@ public sealed class StudioVoiceLeveler
     private float _compEnvDb = -60f;
     private float _shoutEnvDb = -60f;
 
-    private float _deEssHpState;
+    private readonly SimdDsp.BiquadCoeffs _deEssHpCoeffs = SimdDsp.CreateHighPassButterworth(5200.0, SampleRate);
+    private SimdDsp.BiquadState _deEssHpState;
     private float _deEssEnv;
 
     // Whisper articulation bell (+2.8 dB @ 2,650 Hz, Q = 0.9)
     private readonly float _whispB0, _whispB1, _whispB2, _whispA1, _whispA2;
     private float _wx1, _wx2, _wy1, _wy2;
 
-    // Dynamic 2.5-4.2 kHz harshness extractor for Clutch Scream Ear-Saver
-    private float _harshLp1, _harshLp2;
+    // True 2nd-order constant-peak bandpass biquad (3.35 kHz, Q=1.05) for Clutch Scream Ear-Saver harshness ducking
+    private readonly SimdDsp.BiquadCoeffs _harshBpCoeffs = SimdDsp.CreateBandPassConstantPeak(3350.0, 1.05, SampleRate);
+    private SimdDsp.BiquadState _harshBpState;
 
     private MicrophoneType _cachedMicType = (MicrophoneType)(-1);
     private float _bodyB0, _bodyB1, _bodyB2, _bodyA1, _bodyA2;
@@ -188,9 +190,7 @@ public sealed class StudioVoiceLeveler
             UpdateUserEqCoefficients(clampedWarmth, clampedMud, clampedClarity, clampedAir);
         }
 
-        float sumSq = 0f;
-        for (int i = 0; i < samples.Length; i++)
-            sumSq += samples[i] * samples[i];
+        float sumSq = SimdDsp.SumSquares(samples);
         float hopMeanSq = sumSq / samples.Length;
         float hopDb = 10f * MathF.Log10(hopMeanSq + 1e-10f);
 
@@ -283,8 +283,7 @@ public sealed class StudioVoiceLeveler
 
             if ((studioTonePolish || _userEqActive) && deEssAmt > 0.02f)
             {
-                float sib = s - _deEssHpState;
-                _deEssHpState += 0.48f * sib;
+                float sib = _deEssHpState.Process(s, _deEssHpCoeffs);
                 float absSib = MathF.Abs(sib);
                 _deEssEnv = absSib > _deEssEnv
                     ? 0.85f * _deEssEnv + 0.15f * absSib
@@ -324,10 +323,8 @@ public sealed class StudioVoiceLeveler
 
             if (clutchScreamTamer)
             {
-                // Track upper-mid harshness band (~2.3 kHz .. 6 kHz) continuously for clickless dynamic taming
-                _harshLp1 += 0.36f * (s - _harshLp1);
-                _harshLp2 += 0.16f * (s - _harshLp2);
-                float upperMidBite = _harshLp1 - _harshLp2;
+                // Track upper-mid harshness band (~2.3 kHz .. 4.8 kHz) via true constant-peak bandpass biquad
+                float upperMidBite = _harshBpState.Process(s, _harshBpCoeffs);
 
                 float absPost = MathF.Abs(s) + 1e-7f;
                 float postDb = 20f * MathF.Log10(absPost);

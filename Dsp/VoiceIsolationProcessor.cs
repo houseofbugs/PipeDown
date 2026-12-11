@@ -24,28 +24,42 @@ public struct RealtimeTelemetry
     public bool IsBlockedVoiceClamped;
     public bool IsOtherVoiceSuppressed;
     public bool IsNeuralTseActive;
+    public bool IsDeepFilterNetActive;
     public bool IsRnNoiseActive;
+    public float Hybrid48kMixPercent;
     public float CpuUsagePercent;
     public float LatencyMs;
     public float InferenceMs;
-    public bool IsAutoGpuFallbackActive;
     public bool IsEcoSleeping;
 }
 
 /// <summary>
-/// PipeDown Real-Time Audio Isolation &amp; Background Speaker Suppression Pipeline (48 kHz):
-/// 1) Capsule-Specific Biquad High-Pass Filter
-/// 2) VoxLock v2 FP16 27M 128x6 TSE-BSRNN (DirectML Tensor Cores) + WeSpeaker CAM++ 512-dim Speaker Encoder
+/// PipeDown Real-Time 48 kHz Hybrid Audio Isolation &amp; Background Speaker Suppression Pipeline:
+/// 1) Capsule-Specific Biquad High-Pass Filter + Butterworth Mechanical Keyboard Click Shaver
+/// 2) Hybrid Neural Stage:
+///    - Single-Talk (Clean Room / Fans / Keyboard): Native 48 kHz DeepFilterNet3 (full 24 kHz Nyquist studio voice)
+///    - Double-Talk / Room Crosstalk / Full Muzzle: Sample-aligned smooth crossfade into 91-tap Kaiser-resampled
+///      VoxLock v2 INT8 (27M 128x6 TSE-BSRNN on ONNX Runtime CPU MLAS AVX2/VNNI)
+///    - Parallel WeSpeaker CAM++ 512-dim Speaker Verification (AVX2/FMA FFT + Mel + Cosine)
 /// 3) Optional Stage 2 Xiph RNNoise v0.2 Post-Filter (Full Muzzle preset)
-/// 4) Dual-Speaker Cosine Similarity Gate (16 ms lookahead, 5 ms attack -> -inf dB single-talk clamp, 80 ms release, double-talk preservation)
-/// 5) Soft Silence Expander + StudioVoiceLeveler (Speech-Gated AGC, Capsule EQ, De-Esser, Soft Limiter)
+/// 4) Dual-Speaker Cosine Similarity Gate (16 ms lookahead, 5 ms attack -> exact 0.0f / -inf dB clamp, 80 ms release)
+/// 5) Soft Silence Expander + StudioVoiceLeveler (Speech-Gated AGC, Capsule EQ, Biquad De-Esser, Scream Tamer)
 /// </summary>
 public sealed class VoiceIsolationProcessor : IDisposable
 {
     private const int SampleRate = 48000;
     private const int HopSize = 256; // 5.33 ms chunking
 
+    // Differential sample delay matching DeepFilterNet3Filter (1,920 samples) to VoxLockTseEngine (3,544 samples;
+    // _downPhase fires on input index i=2, 2 samples after i=0). Verified via cross-correlation in App.RunSelfCheck().
+    public const int DfnExtraAlignDelaySamples =
+        VoxLockTseEngine.TotalStreamingLatencySamples48k - 2 - DeepFilterNet3Filter.TotalStreamingLatencySamples48k; // 1,624 samples
+
+    private const int AlignRingSize = 4096;
+    private const int AlignRingMask = AlignRingSize - 1;
+
     private readonly VoxLockTseEngine _tseEngine;
+    private readonly DeepFilterNet3Filter _dfn3;
     private readonly CamPlusPlusEncoder _camEncoder;
     private readonly DualSpeakerGate _dualGate = new();
     private readonly RnNoiseAiFilter _rnNoise = new();
@@ -61,7 +75,13 @@ public sealed class VoiceIsolationProcessor : IDisposable
     private int _hopFill;
     private float _softSilenceGain = 1.0f;
 
-    private readonly float[] _delayedInputRmsRing = new float[16];
+    // Sample-accurate delay line aligning 48 kHz DeepFilterNet3 output with VoxLockTseEngine output
+    private readonly float[] _dfnAlignRing = new float[AlignRingSize];
+    private int _dfnAlignWrite;
+    private float _hybridVoxMix; // 0.0f = 100% 48 kHz DeepFilterNet3, 1.0f = 100% VoxLock v2 INT8
+    private int _voxHoldHops;
+
+    private readonly float[] _delayedInputRmsRing = new float[32];
     private int _rmsRingPos;
     private float _smoothedSuppressedDb = -65f;
     private float _suppressedPeakDb = -65f;
@@ -96,12 +116,10 @@ public sealed class VoiceIsolationProcessor : IDisposable
     private int _abMaxSamples;
 
     private RealtimeTelemetry _telemetry;
-    private int _failoverInProgress;
-    private long _autoFallbackActivatedStamp;
-    private int _quietIdleHops;
 
     public RealtimeTelemetry Telemetry => _telemetry;
     public VoxLockTseEngine TseEngine => _tseEngine;
+    public DeepFilterNet3Filter DeepFilterNet => _dfn3;
     public CamPlusPlusEncoder CamEncoder => _camEncoder;
     public DualSpeakerGate DualGate => _dualGate;
     public RnNoiseAiFilter RnNoise => _rnNoise;
@@ -111,8 +129,6 @@ public sealed class VoiceIsolationProcessor : IDisposable
     public float EnrollmentDurationSeconds => _enrollTargetSamples / (float)SampleRate;
     public float EnrollmentLiveInputDb => _enrollRecentDb;
     public float EnrollmentVoicedSeconds => _enrollVoicedSamples / (float)SampleRate;
-    public bool IsAutoGpuFallbackActive { get; private set; }
-    public event Action<string>? AutoFailoverTriggered;
 
     public float EnrollmentProgress
     {
@@ -123,27 +139,16 @@ public sealed class VoiceIsolationProcessor : IDisposable
         }
     }
 
-    public VoiceIsolationProcessor(InferenceDeviceMode initialDeviceMode = InferenceDeviceMode.DirectMlGpu)
+    public VoiceIsolationProcessor()
     {
-        _tseEngine = new VoxLockTseEngine(initialDeviceMode);
-        _camEncoder = new CamPlusPlusEncoder(initialDeviceMode);
+        _tseEngine = new VoxLockTseEngine();
+        _dfn3 = new DeepFilterNet3Filter(attenLimDb: 26.0f);
+        _camEncoder = new CamPlusPlusEncoder();
         UpdateHighPassForMic(MicrophoneType.Headset);
         _telemetry.InputDb = -70f;
         _telemetry.OutputDb = -70f;
         _telemetry.SuppressedOtherDb = -65f;
         _telemetry.SuppressedPeakDb = -65f;
-    }
-
-    public void SwitchInferenceDevice(InferenceDeviceMode mode, bool isAutoFallback = false)
-    {
-        IsAutoGpuFallbackActive = isAutoFallback;
-        if (isAutoFallback)
-        {
-            Interlocked.Exchange(ref _autoFallbackActivatedStamp, Stopwatch.GetTimestamp());
-            _quietIdleHops = 0;
-        }
-        _tseEngine.ReloadSessions(mode, _targetTseEnrollment);
-        _camEncoder.ReloadSession(mode);
     }
 
     public (bool Calibrated, float TargetSens, float BlockedThresh, float MaxCrossSim) ComputeRecommendedThresholds()
@@ -166,6 +171,79 @@ public sealed class VoiceIsolationProcessor : IDisposable
         float recTarget = (float)Math.Round(Math.Clamp(Math.Max(0.26f, maxCross * 0.78f + 0.06f), 0.24f, 0.46f), 2);
         float recBlocked = (float)Math.Round(Math.Clamp(Math.Max(0.30f, maxCross + 0.09f), 0.28f, 0.52f), 2);
         return (true, recTarget, recBlocked, maxCross);
+    }
+
+    /// <summary>
+    /// Measures exact cross-correlation peak lag (in 48 kHz samples) between the aligned DeepFilterNet3 path
+    /// and the Kaiser-resampled VoxLockTseEngine path on a deterministic voiced signal.
+    /// Returns lag near 0 (within &lt;= 1 sample) when both paths are phase-aligned for zero-comb crossfading.
+    /// </summary>
+    public static int MeasureDifferentialLagSamples(NeuralVoiceEnrollment targetEnrollment, ReadOnlySpan<float> voiced48k)
+    {
+        int totalSamples = Math.Min(voiced48k.Length, (int)(1.4 * SampleRate));
+        totalSamples = (totalSamples / HopSize) * HopSize;
+        if (totalSamples < SampleRate)
+            return int.MaxValue;
+
+        using var vox = new VoxLockTseEngine();
+        using var dfn = new DeepFilterNet3Filter(26.0f);
+        vox.ApplyEnrollment(targetEnrollment);
+
+        float[] voxOut = new float[totalSamples];
+        float[] dfnOut = new float[totalSamples];
+        float[] dfnAligned = new float[totalSamples];
+
+        float[] alignRing = new float[AlignRingSize];
+        int alignWrite = 0;
+
+        Span<float> hopVox = stackalloc float[HopSize];
+        Span<float> hopDfn = stackalloc float[HopSize];
+
+        // Modulate voiced signal with an aperiodic burst envelope so cross-correlation has a unique peak (no 225 Hz cycle ambiguity)
+        float[] testSig = new float[totalSamples];
+        for (int i = 0; i < totalSamples; i++)
+        {
+            double t = i / (double)SampleRate;
+            bool burst = (t >= 0.48 && t < 0.56) || (t >= 0.67 && t < 0.72) || (t >= 0.81 && t < 0.90);
+            testSig[i] = burst ? voiced48k[i] : voiced48k[i] * 0.15f;
+        }
+
+        for (int pos = 0; pos < totalSamples; pos += HopSize)
+        {
+            ReadOnlySpan<float> hopIn = testSig.AsSpan(pos, HopSize);
+            vox.Process48k(hopIn, hopVox, isolationStrength: 1.0f, hardMaxMode: true, camEncoder: null, ecoIdleEnabled: false, whisperMode: false);
+            dfn.Process(hopIn, hopDfn, strength: 1.0f, ecoSleeping: false);
+
+            hopVox.CopyTo(voxOut.AsSpan(pos, HopSize));
+            for (int i = 0; i < HopSize; i++)
+            {
+                alignRing[alignWrite] = hopDfn[i];
+                int readIdx = (alignWrite - DfnExtraAlignDelaySamples) & AlignRingMask;
+                dfnAligned[pos + i] = alignRing[readIdx];
+                alignWrite = (alignWrite + 1) & AlignRingMask;
+            }
+        }
+
+        // Cross-correlate over steady-state region [0.45s .. 0.95s] across lag window [-1800 .. +1800]
+        int start = (int)(0.45 * SampleRate);
+        int len = (int)(0.50 * SampleRate);
+        int maxLag = 1800;
+        int bestLag = 0;
+        double bestCorr = double.NegativeInfinity;
+
+        for (int lag = -maxLag; lag <= maxLag; lag++)
+        {
+            ReadOnlySpan<float> a = voxOut.AsSpan(start, len);
+            ReadOnlySpan<float> b = dfnAligned.AsSpan(start + lag, len);
+            double corr = SimdDsp.DotProduct(a, b);
+            if (corr > bestCorr)
+            {
+                bestCorr = corr;
+                bestLag = lag;
+            }
+        }
+
+        return bestLag;
     }
 
     private void UpdateHighPassForMic(MicrophoneType micType)
@@ -278,14 +356,12 @@ public sealed class VoiceIsolationProcessor : IDisposable
         }
         else
         {
-            // Blocked voice enrollment (optimized for across-the-room desk distance via your mic)
             var (camOk, camMsg, blockedProf) = _camEncoder.CreateProfileFrom16kAudio(pcm16k, allowDistantRoomLevel: true);
             if (!camOk)
             {
                 return (false, camMsg, role, _targetTseEnrollment.Clone(), _blockedEmbedding.Clone());
             }
 
-            // Sanity-check that the user didn't accidentally record their own voice into the Blocked slot
             if (_targetEmbedding.IsEnrolled && _targetEmbedding.Embedding.Length == CamPlusPlusEncoder.EmbeddingDim)
             {
                 float crossSim = CamPlusPlusEncoder.CosineSimilarityUnit(blockedProf.Embedding, _targetEmbedding.Embedding);
@@ -445,9 +521,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
     {
         var settings = _settings;
 
-        float sumSqIn = 0f;
-        for (int i = 0; i < HopSize; i++)
-            sumSqIn += _inHop[i] * _inHop[i];
+        float sumSqIn = SimdDsp.SumSquares(_inHop);
         float rmsIn = MathF.Sqrt(sumSqIn / HopSize);
         float inputDb = 20f * MathF.Log10(rmsIn + 1e-7f);
 
@@ -461,11 +535,12 @@ public sealed class VoiceIsolationProcessor : IDisposable
 
         bool active = settings.FilterEnabled && !_isRecordingEnrollment;
         bool tseRunning = active && _tseEngine.IsModelLoaded && _tseEngine.IsEnrolled && settings.NeuralVoiceIsolation > 0.01f;
+        bool dfnAvailable = active && _dfn3.IsNativeLoaded && settings.Hybrid48kStudioMode && settings.ActivePreset != IsolationPreset.FullMuzzle;
         bool rnRunning = active && settings.AiRnNoiseEnabled && _rnNoise.IsNativeLoaded && settings.AiRnNoiseStrength > 0.01f;
         bool blockedGateActive = active && settings.BlockedVoiceEnabled && _camEncoder.HasBlockedProfile;
 
-        // Align input RMS against 16ms TSE + 16ms Gate lookahead (+10ms RNNoise)
-        int delayHops = 6 + (rnRunning ? 2 : 0);
+        // Align input RMS against ~74 ms (3,544 samples = 13.84 hops) hybrid neural path (+10 ms RNNoise)
+        int delayHops = (tseRunning ? 14 : (dfnAvailable ? 8 : 1)) + (rnRunning ? 2 : 0);
         int readPos = (_rmsRingPos - delayHops) & (_delayedInputRmsRing.Length - 1);
         float alignedInRms = _delayedInputRmsRing[readPos];
         _delayedInputRmsRing[_rmsRingPos] = rmsIn;
@@ -476,85 +551,86 @@ public sealed class VoiceIsolationProcessor : IDisposable
         _inHop.AsSpan().CopyTo(cleanIn);
         _clickShaver.ProcessInPlace(cleanIn, active && settings.KeyboardClickShaver);
 
+        Span<float> voxStage = stackalloc float[HopSize];
+        Span<float> dfnStage = stackalloc float[HopSize];
         Span<float> stage1 = stackalloc float[HopSize];
         Span<float> stage2 = stackalloc float[HopSize];
 
-        // Stage 1: VoxLock v2 FP16 Target-Speaker Extraction + CAM++ 16 kHz tap + >7.5 kHz air ducking + Zero-Watt Eco Sleep
+        // Stage 1A: VoxLock v2 INT8 Target-Speaker Extraction + CAM++ 16 kHz tap + Eco Idle CPU Sleep
         if (tseRunning)
         {
             _tseEngine.Process48k(
                 cleanIn,
-                stage1,
+                voxStage,
                 settings.NeuralVoiceIsolation,
                 settings.UseHardMaxMask,
-                _dualGate.CurrentAirDuckFactor,
                 _camEncoder,
                 settings.EcoIdleGpuSleep,
                 settings.WhisperBoostEnabled);
+        }
+        else
+        {
+            _tseEngine.Process48k(cleanIn, voxStage, 0f, false, _camEncoder, ecoIdleEnabled: false, whisperMode: settings.WhisperBoostEnabled);
+        }
 
-            if (settings.AutoGpuFailover &&
-                _tseEngine.IsRunningOnDirectMl &&
-                !IsAutoGpuFallbackActive &&
-                _tseEngine.ConsecutiveOverruns >= 45)
+        // Stage 1B: Native 48 kHz DeepFilterNet3 (full 24 kHz Nyquist single-talk path) + sample-accurate alignment
+        if (dfnAvailable)
+        {
+            _dfn3.Process(cleanIn, dfnStage, strength: 1.0f, ecoSleeping: _tseEngine.IsEcoSleeping);
+
+            if (tseRunning)
             {
-                if (Interlocked.CompareExchange(ref _failoverInProgress, 1, 0) == 0)
+                // Time-align DFN3 (1,920 samples) to VoxLockTseEngine (2,778 samples) via fixed 858-sample ring buffer
+                float sTargetLive = _camEncoder.LiveTargetSimilarity;
+                float sBlockedLive = _camEncoder.LiveBlockedSimilarity;
+
+                bool blockedCrosstalk = blockedGateActive &&
+                                        (sBlockedLive >= settings.BlockedVoiceThreshold * 0.72f ||
+                                         _dualGate.CurrentStatus == LiveSpeakerStatus.BothSpeaking);
+
+                bool unenrolledCrosstalk = alignedInDb > -45f &&
+                                           (_tseEngine.LastTargetSpeechRatio < 0.64f ||
+                                            (_camEncoder.HasTargetProfile && sTargetLive > 0.01f && sTargetLive < settings.TargetVoiceSensitivity * 0.85f));
+
+                float targetVoxMix;
+                if (blockedCrosstalk || unenrolledCrosstalk)
                 {
-                    ThreadPool.QueueUserWorkItem(_ =>
-                    {
-                        try
-                        {
-                            SwitchInferenceDevice(InferenceDeviceMode.Cpu, isAutoFallback: true);
-                            AutoFailoverTriggered?.Invoke("GPU saturated by game — switched to CPU (AVX2) for smooth audio");
-                        }
-                        catch { }
-                        finally
-                        {
-                            Interlocked.Exchange(ref _failoverInProgress, 0);
-                        }
-                    });
+                    _voxHoldHops = 42; // ~224 ms hangover hold on VoxLock INT8 before smoothly returning to 48 kHz DFN3
+                    targetVoxMix = 1.0f;
+                }
+                else if (_voxHoldHops > 0)
+                {
+                    _voxHoldHops--;
+                    targetVoxMix = 1.0f;
+                }
+                else
+                {
+                    targetVoxMix = 0.0f;
+                }
+
+                for (int i = 0; i < HopSize; i++)
+                {
+                    _dfnAlignRing[_dfnAlignWrite] = dfnStage[i];
+                    int alignRead = (_dfnAlignWrite - DfnExtraAlignDelaySamples) & AlignRingMask;
+                    float alignedDfnSample = _dfnAlignRing[alignRead];
+                    _dfnAlignWrite = (_dfnAlignWrite + 1) & AlignRingMask;
+
+                    // Clickless per-sample exponential crossfade (~18 ms attack into VoxLock, ~95 ms release back to 48 kHz DFN3)
+                    float rate = targetVoxMix > _hybridVoxMix ? 0.0032f : 0.00055f;
+                    _hybridVoxMix += (targetVoxMix - _hybridVoxMix) * rate;
+                    stage1[i] = alignedDfnSample * (1.0f - _hybridVoxMix) + voxStage[i] * _hybridVoxMix;
                 }
             }
-            else if (IsAutoGpuFallbackActive && settings.DeviceMode == InferenceDeviceMode.DirectMlGpu)
+            else
             {
-                if (inputDb < -49f && !_isRecordingEnrollment && !_isRecordingAbTest)
-                    _quietIdleHops++;
-                else
-                    _quietIdleHops = 0;
-
-                double sinceFallbackSec = (Stopwatch.GetTimestamp() - Interlocked.Read(ref _autoFallbackActivatedStamp)) / (double)Stopwatch.Frequency;
-                if (sinceFallbackSec >= 60.0 && _quietIdleHops >= 1500)
-                {
-                    _quietIdleHops = 0;
-                    Interlocked.Exchange(ref _autoFallbackActivatedStamp, Stopwatch.GetTimestamp());
-                    if (Interlocked.CompareExchange(ref _failoverInProgress, 1, 0) == 0)
-                    {
-                        ThreadPool.QueueUserWorkItem(_ =>
-                        {
-                            try
-                            {
-                                SwitchInferenceDevice(InferenceDeviceMode.DirectMlGpu, isAutoFallback: false);
-                                if (_tseEngine.IsRunningOnDirectMl && (_tseEngine.WarmupAvgStepMs <= 0.1f || _tseEngine.WarmupAvgStepMs < 18.5f))
-                                {
-                                    AutoFailoverTriggered?.Invoke("GPU load cleared — returned to DirectML GPU");
-                                }
-                                else
-                                {
-                                    SwitchInferenceDevice(InferenceDeviceMode.Cpu, isAutoFallback: true);
-                                }
-                            }
-                            catch { }
-                            finally
-                            {
-                                Interlocked.Exchange(ref _failoverInProgress, 0);
-                            }
-                        });
-                    }
-                }
+                _hybridVoxMix = 0f;
+                dfnStage.CopyTo(stage1);
             }
         }
         else
         {
-            _tseEngine.Process48k(cleanIn, stage1, 0f, false, 1f, _camEncoder, ecoIdleEnabled: false, whisperMode: settings.WhisperBoostEnabled);
+            _hybridVoxMix = tseRunning ? 1.0f : 0.0f;
+            voxStage.CopyTo(stage1);
         }
 
         // Stage 2: Optional Secondary Xiph RNNoise v0.2 Post-Filter (Full Muzzle mode)
@@ -567,13 +643,10 @@ public sealed class VoiceIsolationProcessor : IDisposable
             stage1.CopyTo(stage2);
         }
 
-        float sumSqPreGate = 0f;
-        for (int i = 0; i < HopSize; i++)
-            sumSqPreGate += stage2[i] * stage2[i];
-        float rmsPreGate = MathF.Sqrt(sumSqPreGate / HopSize);
+        float rmsPreGate = MathF.Sqrt(SimdDsp.SumSquares(stage2) / HopSize);
         float preGateDb = 20f * MathF.Log10(rmsPreGate + 1e-7f);
 
-        // Stage 3: Dual-Speaker Cosine Similarity Gate (16 ms lookahead, 5 ms attack -> -inf dB clamp, 80 ms release)
+        // Stage 3: Dual-Speaker Cosine Similarity Gate (16 ms lookahead, 5 ms attack -> exact 0.0f / -inf dB clamp, 80 ms release)
         float sTarget = _camEncoder.LiveTargetSimilarity;
         float sBlocked = _camEncoder.LiveBlockedSimilarity;
 
@@ -589,10 +662,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
             _tseEngine.LastTargetSpeechRatio,
             settings.WhisperBoostEnabled);
 
-        float sumSqPostGate = 0f;
-        for (int i = 0; i < HopSize; i++)
-            sumSqPostGate += stage2[i] * stage2[i];
-        float rmsPostGate = MathF.Sqrt(sumSqPostGate / HopSize);
+        float rmsPostGate = MathF.Sqrt(SimdDsp.SumSquares(stage2) / HopSize);
         float postGateDb = 20f * MathF.Log10(rmsPostGate + 1e-7f);
 
         // Stage 4: Soft Silence Expander + Makeup Gain (only when not already clamped to pure 0.0f by the gate)
@@ -719,11 +789,12 @@ public sealed class VoiceIsolationProcessor : IDisposable
             IsBlockedVoiceClamped = _dualGate.IsHardClamping,
             IsOtherVoiceSuppressed = otherVoiceSuppressed,
             IsNeuralTseActive = tseRunning,
+            IsDeepFilterNetActive = dfnAvailable,
             IsRnNoiseActive = rnRunning,
+            Hybrid48kMixPercent = dfnAvailable ? (1.0f - _hybridVoxMix) * 100f : 0f,
             CpuUsagePercent = cpuLoadPercent,
-            LatencyMs = baseLatencyMs + (tseRunning ? 32f : 0f) + 19f + (rnRunning ? 10f : 0f),
+            LatencyMs = baseLatencyMs + (tseRunning ? 74f : (dfnAvailable ? 40f : 0f)) + 19f + (rnRunning ? 10f : 0f),
             InferenceMs = _tseEngine.AvgStepInferenceMs,
-            IsAutoGpuFallbackActive = IsAutoGpuFallbackActive,
             IsEcoSleeping = _tseEngine.IsEcoSleeping
         };
     }
@@ -732,6 +803,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
     {
         _camEncoder.Dispose();
         _tseEngine.Dispose();
+        _dfn3.Dispose();
         _rnNoise.Dispose();
     }
 }

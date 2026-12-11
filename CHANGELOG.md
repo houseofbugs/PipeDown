@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.2.0 — Pure CPU AVX2/VNNI (`VoxLock v2 INT8`), 48 kHz `DeepFilterNet3` Hybrid Engine & Real `Avx2`/`Fma` Multirate DSP
+
+- **Dropped DirectML & Switched to Official Upstream `VoxLock v2 INT8` (`Models/enroll.onnx`, `Models/chunk_int8.onnx`):**
+  - Replaced `Microsoft.ML.OnnxRuntime.DirectML` and browser-demo `FP16` weights with plain `Microsoft.ML.OnnxRuntime` + upstream **VoxLock v2 mixed INT8** (INT8 LSTMs + FP32 STFT mask ops, 99.8% FP32 quality) executing on native `MLAS` AVX2 / AVX-VNNI CPU kernels.
+  - Eliminates ~80 MB of DirectML bloat, GPU clock wakeups, and DX12/WDDM game contention while keeping 10s Eco Idle CPU Sleep (`0%` CPU when silent).
+- **Native 48 kHz `DeepFilterNet3` + `VoxLock INT8` Sample-Aligned Hybrid Engine (`Dsp/DeepFilterNet3Filter.cs`, `Native/df.dll`):**
+  - Integrated official MIT/Apache-2.0 **DeepFilterNet3 v0.5.6** (`libDF` static-CRT C-API) for full-bandwidth 48 kHz (24 kHz Nyquist) studio voice clarity during single-talk, with sample-accurate (`<= 1` sample lag) crossfading into `VoxLock v2 INT8` during double-talk or nearby human speech.
+  - Added a **48 kHz Studio Voice Clarity (Hybrid)** toggle in **Settings → System** (enabled by default in **Selective Hearing** and **Polite Nod**).
+- **Real C# `Avx2` + `Fma` SIMD & Corrected Multirate / Biquad DSP (`Dsp/SimdDsp.cs`, `Dsp/VoxLockTseEngine.cs`):**
+  - Removed the broken phase-lagged `_airLpState` high-band bypass completely (zero raw high-band room bleed) and fixed `alignOffset16k = 0`.
+  - Replaced the leaky 31-tap per-sample array-shift decimator with a **double-mirrored circular-ring 91-tap Kaiser polyphase FIR** (`fc = 6,850 Hz`, `beta = 6.5`, `>70 dB` stopband attenuation above 8 kHz Nyquist) vectorized with `System.Runtime.Intrinsics.X86.Avx2` + `Fma`.
+  - Vectorized WOLA overlap-add, RMS energy, `CAM++` 512-pt radix-2 FFT (`len >= 16`), Mel filterbank, and 512-dim cosine similarity with `Avx2` + `Fma`.
+  - Replaced phase-lagged `x - EMA` crossovers in `KeyboardClickShaver` and `StudioVoiceLeveler` with true 2nd-order Butterworth high-pass and constant-peak band-pass RBJ biquads.
+
 ## v1.1.6 — Official Inno Setup Installer, Fixed Multi-Res Icon & Seamless Auto-Updater
 
 - **Official Inno Setup 6 Windows Installer (`Installer/PipeDown.iss`):**

@@ -1,4 +1,7 @@
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -76,6 +79,8 @@ public sealed class CamPlusPlusEncoder : IDisposable
     private readonly int[] _bitRev = new int[FftSize];
     private readonly float[] _twiddleCos = new float[FftSize / 2];
     private readonly float[] _twiddleSin = new float[FftSize / 2];
+    private readonly float[][] _stageTwCos = new float[6][];
+    private readonly float[][] _stageTwSin = new float[6][];
 
     // Lock-free 16 kHz ring buffer fed by the audio thread and consumed by the background CAM++ similarity thread
     private readonly float[] _liveRing16k = new float[RingSize16k];
@@ -101,10 +106,10 @@ public sealed class CamPlusPlusEncoder : IDisposable
     public float LiveTargetSimilarity => _liveTargetSimilarity;
     public float LiveBlockedSimilarity => _liveBlockedSimilarity;
 
-    public CamPlusPlusEncoder(InferenceDeviceMode preferredMode = InferenceDeviceMode.DirectMlGpu)
+    public CamPlusPlusEncoder()
     {
         InitDspTables();
-        ReloadSession(preferredMode);
+        ReloadSession();
 
         _workerThread = new Thread(BackgroundSimilarityLoop)
         {
@@ -115,9 +120,8 @@ public sealed class CamPlusPlusEncoder : IDisposable
         _workerThread.Start();
     }
 
-    public void ReloadSession(InferenceDeviceMode mode)
+    public void ReloadSession()
     {
-        _ = mode; // CAM++ runs asynchronously every 64 ms on 80x62 mel frames (<1.2 ms on CPU); keep pinned off the GPU queue
         lock (_sessionLock)
         {
             if (_session != null)
@@ -135,8 +139,8 @@ public sealed class CamPlusPlusEncoder : IDisposable
             {
                 using var cpuOpts = CreateSessionOptions();
                 _session = new InferenceSession(modelPath, cpuOpts);
-                _activeProvider = "CPU (Async Worker)";
-                Diagnostics = "CAM++ 512-dim Ready (CPU Async Worker)";
+                _activeProvider = $"CPU ({SimdDsp.SimdCapabilityLabel} · Async Worker)";
+                Diagnostics = $"CAM++ 512-dim Ready ({_activeProvider})";
             }
             catch (Exception ex)
             {
@@ -579,18 +583,13 @@ public sealed class CamPlusPlusEncoder : IDisposable
                 power[k] = fftRe[k] * fftRe[k] + fftIm[k] * fftIm[k];
             }
 
-            // 4. 80-bin triangular Mel filterbank + natural log
+            // 4. 80-bin triangular Mel filterbank + natural log (AVX2/FMA dot product)
             int rowOff = t * NumMelBins;
             for (int m = 0; m < NumMelBins; m++)
             {
                 float[] w = _melWeights[m];
                 int kStart = _melStartBin[m];
-                int kEnd = _melEndBin[m];
-                float energy = 0f;
-                for (int k = kStart; k <= kEnd; k++)
-                {
-                    energy += power[k] * w[k - kStart];
-                }
+                float energy = SimdDsp.DotProduct(power.Slice(kStart, w.Length), w);
                 feats[rowOff + m] = MathF.Log(MathF.Max(energy, 1.1920929e-7f));
             }
         }
@@ -634,10 +633,9 @@ public sealed class CamPlusPlusEncoder : IDisposable
     public static float CosineSimilarityUnit(ReadOnlySpan<float> unitA, ReadOnlySpan<float> unitB)
     {
         int len = Math.Min(unitA.Length, unitB.Length);
-        float dot = 0f;
-        for (int i = 0; i < len; i++)
-            dot += unitA[i] * unitB[i];
-        return Math.Clamp(dot, -1f, 1f);
+        if (len <= 0)
+            return 0f;
+        return Math.Clamp(SimdDsp.DotProduct(unitA[..len], unitB[..len]), -1f, 1f);
     }
 
     private static float[] NormalizeCopy(float[] src)
@@ -649,10 +647,8 @@ public sealed class CamPlusPlusEncoder : IDisposable
 
     private static void NormalizeInPlace(Span<float> vec)
     {
-        double sq = 0;
-        for (int i = 0; i < vec.Length; i++)
-            sq += vec[i] * vec[i];
-        float invNorm = 1.0f / MathF.Sqrt((float)sq + 1e-12f);
+        float sq = SimdDsp.SumSquares(vec);
+        float invNorm = 1.0f / MathF.Sqrt(sq + 1e-12f);
         for (int i = 0; i < vec.Length; i++)
             vec[i] *= invNorm;
     }
@@ -684,6 +680,21 @@ public sealed class CamPlusPlusEncoder : IDisposable
             double ang = -2.0 * Math.PI * k / FftSize;
             _twiddleCos[k] = (float)Math.Cos(ang);
             _twiddleSin[k] = (float)Math.Sin(ang);
+        }
+
+        // Precompute contiguous per-stage twiddle tables for AVX2/FMA butterfly stages (len = 16, 32, 64, 128, 256, 512)
+        for (int s = 0; s < 6; s++)
+        {
+            int len = 16 << s;
+            int half = len >> 1;
+            int step = FftSize / len;
+            _stageTwCos[s] = new float[half];
+            _stageTwSin[s] = new float[half];
+            for (int k = 0; k < half; k++)
+            {
+                _stageTwCos[s][k] = _twiddleCos[k * step];
+                _stageTwSin[s][k] = _twiddleSin[k * step];
+            }
         }
 
         // Kaldi 80-bin Mel filterbank (20 Hz .. 8000 Hz)
@@ -734,7 +745,7 @@ public sealed class CamPlusPlusEncoder : IDisposable
         }
     }
 
-    private void RunInPlaceFft512(Span<float> re, Span<float> im)
+    private unsafe void RunInPlaceFft512(Span<float> re, Span<float> im)
     {
         for (int i = 0; i < FftSize; i++)
         {
@@ -746,7 +757,73 @@ public sealed class CamPlusPlusEncoder : IDisposable
             }
         }
 
-        for (int len = 2; len <= FftSize; len <<= 1)
+        // Scalar stages for len = 2, 4, 8 (half < 8)
+        for (int len = 2; len <= 8; len <<= 1)
+        {
+            int half = len >> 1;
+            int step = FftSize / len;
+            for (int i = 0; i < FftSize; i += len)
+            {
+                int twIdx = 0;
+                for (int k = 0; k < half; k++)
+                {
+                    float wr = _twiddleCos[twIdx];
+                    float wi = _twiddleSin[twIdx];
+                    twIdx += step;
+
+                    int u = i + k;
+                    int v = u + half;
+                    float tr = wr * re[v] - wi * im[v];
+                    float ti = wr * im[v] + wi * re[v];
+
+                    re[v] = re[u] - tr;
+                    im[v] = im[u] - ti;
+                    re[u] += tr;
+                    im[u] += ti;
+                }
+            }
+        }
+
+        // Vectorized AVX2 + FMA stages for len = 16, 32, 64, 128, 256, 512 (half is an exact multiple of 8)
+        if (SimdDsp.IsAvx2FmaSupported)
+        {
+            fixed (float* pRe = &MemoryMarshal.GetReference(re))
+            fixed (float* pIm = &MemoryMarshal.GetReference(im))
+            {
+                for (int s = 0; s < 6; s++)
+                {
+                    int len = 16 << s;
+                    int half = len >> 1;
+                    fixed (float* pTwCos = _stageTwCos[s])
+                    fixed (float* pTwSin = _stageTwSin[s])
+                    {
+                        for (int i = 0; i < FftSize; i += len)
+                        {
+                            for (int k = 0; k < half; k += 8)
+                            {
+                                Vector256<float> wr = Avx.LoadVector256(pTwCos + k);
+                                Vector256<float> wi = Avx.LoadVector256(pTwSin + k);
+                                Vector256<float> ur = Avx.LoadVector256(pRe + i + k);
+                                Vector256<float> ui = Avx.LoadVector256(pIm + i + k);
+                                Vector256<float> vr = Avx.LoadVector256(pRe + i + k + half);
+                                Vector256<float> vi = Avx.LoadVector256(pIm + i + k + half);
+
+                                Vector256<float> tr = Fma.MultiplySubtract(wr, vr, Avx.Multiply(wi, vi));
+                                Vector256<float> ti = Fma.MultiplyAdd(wr, vi, Avx.Multiply(wi, vr));
+
+                                Avx.Store(pRe + i + k, Avx.Add(ur, tr));
+                                Avx.Store(pIm + i + k, Avx.Add(ui, ti));
+                                Avx.Store(pRe + i + k + half, Avx.Subtract(ur, tr));
+                                Avx.Store(pIm + i + k + half, Avx.Subtract(ui, ti));
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        for (int len = 16; len <= FftSize; len <<= 1)
         {
             int half = len >> 1;
             int step = FftSize / len;

@@ -17,8 +17,8 @@ public sealed class KeyboardClickShaver
 
     private float _prev1;
     private float _prev2;
-    private float _lpVocal1;
-    private float _lpVocal2;
+    private readonly SimdDsp.BiquadCoeffs _hpCoeffs = SimdDsp.CreateHighPassButterworth(2800.0, 48000.0);
+    private SimdDsp.BiquadState _hpState;
     private float _fastHfEnv;
     private float _slowHfEnv = 0.001f;
     private float _smoothedShaveAmount;
@@ -31,8 +31,7 @@ public sealed class KeyboardClickShaver
         _pos = 0;
         _prev1 = 0f;
         _prev2 = 0f;
-        _lpVocal1 = 0f;
-        _lpVocal2 = 0f;
+        _hpState.Reset();
         _fastHfEnv = 0f;
         _slowHfEnv = 0.001f;
         _smoothedShaveAmount = 0f;
@@ -44,10 +43,8 @@ public sealed class KeyboardClickShaver
         {
             float x = samples[i];
 
-            // 2-pole ~2.4 kHz low-pass split so fundamental vocal energy stays 100% untouched during click shaving
-            _lpVocal1 += 0.26f * (x - _lpVocal1);
-            _lpVocal2 += 0.26f * (_lpVocal1 - _lpVocal2);
-            float highTransientBand = x - _lpVocal2;
+            // True 2nd-order Butterworth 2.8 kHz high-pass biquad (12 dB/oct) so vocal fundamentals stay untouched
+            float highTransientBand = _hpState.Process(x, _hpCoeffs);
 
             // 2nd-difference impulse detector (strongly isolates <3 ms mechanical switch snap vs 40 ms vocal sibilants)
             float d2 = MathF.Abs(x - 2.0f * _prev1 + _prev2);
