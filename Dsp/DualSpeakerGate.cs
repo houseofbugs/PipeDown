@@ -16,8 +16,8 @@ public enum LiveSpeakerStatus
 /// - 16 ms Lookahead Delay Buffer (768 samples @ 48 kHz) so sudden shout transients from nearby desks are caught BEFORE reaching Discord.
 /// - Single-Talk Clamp: when S_blocked >= BlockedThreshold AND S_target < TargetThreshold, applies a click-free
 ///   half-cosine phase envelope (5.0 ms attack -> exact 0.0f / -inf dB pure digital silence; 80.0 ms smooth release).
-/// - Double-Talk Preservation: when S_target >= TargetThreshold alongside S_blocked, keeps gate open (1.0f) while signaling
-///   VoxLockTseEngine to duck the unfiltered >7.5 kHz raw air band so high-frequency bleed never rides over the isolated voice.
+/// - Double-Talk Preservation: when S_target >= TargetThreshold alongside S_blocked, keeps gate open (1.0f) while
+///   VoiceIsolationProcessor crossfades cleanly into Kaiser-resampled VoxLock v2 INT8.
 /// </summary>
 public sealed class DualSpeakerGate
 {
@@ -41,7 +41,6 @@ public sealed class DualSpeakerGate
     private int _blockedHoldCounter;
 
     public float CurrentGainLinear { get; private set; } = 1.0f;
-    public float CurrentAirDuckFactor { get; private set; } = 1.0f;
     public LiveSpeakerStatus CurrentStatus { get; private set; } = LiveSpeakerStatus.Idle;
     public bool IsHardClamping { get; private set; }
 
@@ -53,7 +52,6 @@ public sealed class DualSpeakerGate
         _targetHoldCounter = 0;
         _blockedHoldCounter = 0;
         CurrentGainLinear = 1.0f;
-        CurrentAirDuckFactor = 1.0f;
         CurrentStatus = LiveSpeakerStatus.Idle;
         IsHardClamping = false;
     }
@@ -83,7 +81,6 @@ public sealed class DualSpeakerGate
             }
             _openPhase = 1.0f;
             CurrentGainLinear = 1.0f;
-            CurrentAirDuckFactor = 1.0f;
             IsHardClamping = false;
             CurrentStatus = LiveSpeakerStatus.Bypassed;
             return;
@@ -118,35 +115,29 @@ public sealed class DualSpeakerGate
         bool targetActive = camTargetMatch || tseTargetFallback || (_targetHoldCounter > 0 && postTseDb > holdFloorDb);
         bool blockedActive = blockedVoiceEnabled && (blockedMatchNow || _blockedHoldCounter > 0);
 
-        // Decide gate clamp vs preservation + >7.5 kHz air ducking
+        // Decide single-talk clamp vs double-talk preservation
         bool clampToSilence = false;
         if (targetActive && blockedActive)
         {
-            // Double-Talk Preservation: keep gate open so VoxLock v2 TSE + RNNoise pass target voice,
-            // while ducking raw >7.5 kHz air bleed proportional to the blocked voice match!
+            // Double-Talk Preservation: keep gate open while VoiceIsolationProcessor crossfades into VoxLock v2 INT8.
             CurrentStatus = LiveSpeakerStatus.BothSpeaking;
             clampToSilence = false;
-            float over = Math.Clamp(sBlocked / Math.Max(0.15f, blockedRejectThresh), 0.5f, 1.5f);
-            CurrentAirDuckFactor = Math.Clamp(1.0f - over * 0.62f, 0.08f, 0.55f);
         }
         else if (blockedActive && !targetActive)
         {
             // Single-Talk Clamp: obliterate output to exact 0.0f (-inf dB)!
             CurrentStatus = LiveSpeakerStatus.BlockedMuted;
             clampToSilence = true;
-            CurrentAirDuckFactor = 0.0f;
         }
         else if (targetActive)
         {
             CurrentStatus = LiveSpeakerStatus.TargetSpeaking;
             clampToSilence = false;
-            CurrentAirDuckFactor = 1.0f;
         }
         else
         {
             CurrentStatus = LiveSpeakerStatus.Idle;
             clampToSilence = false;
-            CurrentAirDuckFactor = 1.0f;
         }
 
         IsHardClamping = clampToSilence;

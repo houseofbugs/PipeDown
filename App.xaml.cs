@@ -177,11 +177,11 @@ public partial class App : System.Windows.Application
 
     /// <summary>
     /// End-to-end automated self-verification suite (--check) covering:
-    /// 1) DirectML FP16 Tensor Core execution of VoxLock v2 (27M 128x6) &amp; WeSpeaker CAM++ (512-dim)
-    /// 2) Locally rebuilt Xiph RNNoise v0.2 P/Invoke (rnnoise.dll)
-    /// 3) Lazy GlobalHotkeyManager Raw Input registration + VB-Cable strict domain pinning
+    /// 1) Pure CPU AVX2/VNNI execution of VoxLock v2 INT8 (27M 128x6), native 48 kHz DeepFilterNet3 (df.dll), &amp; WeSpeaker CAM++ (512-dim)
+    /// 2) Locally compiled Xiph RNNoise v0.2 P/Invoke (rnnoise.dll)
+    /// 3) Lazy GlobalHotkeyManager Raw Input registration + VB-Cable &amp; GitHubUpdater strict HTTPS domain pinning / SHA-256 verification
     /// 4) CoreAudioCrashJournal atomic last_mic_state.json write/read/clear lifecycle
-    /// 5) Dual-Speaker Enrollment + Single-Talk Blocked Clamp (-inf dB / 0.0f) + Double-Talk Preservation + Real-Time Speed (RTF)
+    /// 5) AVX2/FMA SIMD parity, 91-tap Kaiser FIR response, sample-aligned hybrid crossfade, Dual-Speaker -inf dB clamp + double-talk preservation, &amp; real-time speed (RTF)
     /// </summary>
     private static int RunSelfCheck()
     {
@@ -582,15 +582,15 @@ public partial class App : System.Windows.Application
                 Array.Fill(loudBlockedHop, 0.25f);
                 gateTest.ProcessHop48k(loudBlockedHop, true, true, sTarget: 0.65f, sBlocked: 0.68f, targetSensitivityThresh: 0.32f, blockedRejectThresh: 0.36f, postTseDb: -18f, targetTsePresenceRatio: 0.80f);
             }
-            Log($"[PipeDown Check] Double-Talk Gate Status={gateTest.CurrentStatus} | GateGain={gateTest.CurrentGainLinear:F3} | AirDuck={gateTest.CurrentAirDuckFactor:F3}");
-            if (gateTest.CurrentStatus != LiveSpeakerStatus.BothSpeaking || gateTest.CurrentGainLinear < 0.99f || gateTest.CurrentAirDuckFactor >= 0.75f)
+            Log($"[PipeDown Check] Double-Talk Gate Status={gateTest.CurrentStatus} | GateGain={gateTest.CurrentGainLinear:F3}");
+            if (gateTest.CurrentStatus != LiveSpeakerStatus.BothSpeaking || gateTest.CurrentGainLinear < 0.99f)
             {
-                Log("[PipeDown Check] FAILED: Double-talk preservation or >7.5 kHz air ducking check failed!");
+                Log("[PipeDown Check] FAILED: Double-talk preservation check failed!");
                 File.WriteAllText(reportPath, log.ToString());
                 return 10;
             }
 
-            // 6. Verify KeyboardClickShaver, Late-Night Whisper Boost, Clutch Scream Ear-Saver & 10s Zero-Watt Eco Idle GPU Sleep
+            // 6. Verify KeyboardClickShaver, Late-Night Whisper Boost, Clutch Scream Ear-Saver & Eco Idle CPU Sleep (10s)
             var shaver = new KeyboardClickShaver();
             float[] voiceWithClick = new float[2048];
             for (int i = 0; i < voiceWithClick.Length; i++)
@@ -664,7 +664,7 @@ public partial class App : System.Windows.Application
                 return 14;
             }
 
-            // Feed 10.3 seconds of silence to verify Zero-Watt Eco Idle GPU Sleep engages, then wakes instantaneously on speech!
+            // Feed 10.3 seconds of silence to verify Eco Idle CPU Sleep (10s) engages, then wakes instantaneously on speech!
             cfg.EcoIdleGpuSleep = true;
             proc.UpdateSettings(cfg);
             float[] silenceHop = new float[256];
@@ -676,10 +676,10 @@ public partial class App : System.Windows.Application
             for (int h = 0; h < 12; h++)
                 proc.Process(targetSpeech48k.AsSpan(h * 256, 256), outHop, 0.2f, 10f);
             bool wokeCleanly = !proc.TseEngine.IsEcoSleeping && !outHop.Any(float.IsNaN);
-            Log($"[PipeDown Check] Zero-Watt Eco Idle GPU Sleep (10s) Entered={enteredEcoSleep} | Pre-Roll Instant Wake={wokeCleanly}");
+            Log($"[PipeDown Check] Eco Idle CPU Sleep (10s) Entered={enteredEcoSleep} | Pre-Roll Instant Wake={wokeCleanly}");
             if (!enteredEcoSleep || !wokeCleanly)
             {
-                Log("[PipeDown Check] FAILED: Zero-Watt Eco Idle GPU Sleep or pre-roll wake failed!");
+                Log("[PipeDown Check] FAILED: Eco Idle CPU Sleep (10s) or pre-roll wake failed!");
                 File.WriteAllText(reportPath, log.ToString());
                 return 13;
             }

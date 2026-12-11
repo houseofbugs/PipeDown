@@ -1183,16 +1183,30 @@
                                     <TextBlock Text="PRIVACY &amp; CREDITS" FontSize="10.8" FontWeight="SemiBold" Foreground="#8E8E93" Margin="0,0,0,9"/>
 
                                     <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="Voice Privacy" FontSize="11.8" Foreground="#8E8E93"/>
-                                        <TextBlock Text="100% on your PC · Nothing uploaded" FontSize="11.8" Foreground="#D1D1D6" HorizontalAlignment="Right"/>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Voice Privacy" FontSize="11.8" Foreground="#8E8E93" Margin="0,0,12,0"/>
+                                        <TextBlock Grid.Column="1" Text="100% on your PC · Nothing uploaded" FontSize="11.8" Foreground="#D1D1D6"
+                                                   HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
                                     </Grid>
                                     <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="Open-Source Voice AI" FontSize="11.8" Foreground="#8E8E93"/>
-                                        <TextBlock Text="VoxLock INT8, DeepFilterNet3 48 kHz, WeSpeaker &amp; RNNoise" FontSize="11.8" Foreground="#D1D1D6" HorizontalAlignment="Right"/>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Open-Source Voice AI" FontSize="11.8" Foreground="#8E8E93" Margin="0,0,12,0"/>
+                                        <TextBlock Grid.Column="1" Text="VoxLock INT8, DeepFilterNet3 48 kHz, WeSpeaker &amp; RNNoise" FontSize="11.8" Foreground="#D1D1D6"
+                                                   HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
                                     </Grid>
                                     <Grid>
-                                        <TextBlock Text="Virtual Mic Driver" FontSize="11.8" Foreground="#8E8E93" VerticalAlignment="Center"/>
-                                        <Button Style="{StaticResource AppleLinkButtonStyle}" FontSize="11.8" Content="VB-Audio Virtual Cable (vb-audio.com)"
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Virtual Mic Driver" FontSize="11.8" Foreground="#8E8E93" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                        <Button Grid.Column="1" Style="{StaticResource AppleLinkButtonStyle}" FontSize="11.8" Content="VB-Audio Virtual Cable (vb-audio.com)"
                                                 ToolTip="Open vb-audio.com in your browser"
                                                 HorizontalAlignment="Right" VerticalAlignment="Center" Click="OpenVbWebsiteBtn_Click"/>
                                     </Grid>

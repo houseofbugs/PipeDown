@@ -11,8 +11,8 @@ body:
     id: pipedown-version
     attributes:
       label: PipeDown Version
-      description: Version shown in Settings -> System or the release tag you downloaded
-      placeholder: "v1.0.0"
+      description: Version shown in Settings -> System or Settings -> About
+      placeholder: "v1.2.0"
     validations:
       required: true
   - type: dropdown
@@ -25,11 +25,11 @@ body:
     validations:
       required: true
   - type: input
-    id: gpu-cpu
+    id: cpu-mode
     attributes:
-      label: GPU & Execution Mode
-      description: Your GPU model (or Integrated/CPU) and whether DirectML or CPU fallback was selected
-      placeholder: "e.g., NVIDIA RTX 4070 (DirectML)"
+      label: Processor (CPU) & Audio Mode
+      description: Your CPU model and whether 48 kHz Studio Voice Clarity (Hybrid) is enabled in Settings -> System
+      placeholder: "e.g., AMD Ryzen 7 7800X3D (48 kHz Hybrid On)"
     validations:
       required: true
   - type: input
@@ -48,7 +48,7 @@ body:
         - Selective Hearing (Default)
         - Polite Nod
         - Full Muzzle
-        - Bypassed
+        - Paused (Filtering Off)
   - type: textarea
     id: description
     attributes:

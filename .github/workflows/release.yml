@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag to publish (e.g. v1.1.1)'
+        description: 'Release tag to publish (e.g. v1.2.0)'
         required: true
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag_name }}" } else { "${{ github.ref_name }}" }
-          if (-not $tag.StartsWith("v")) { throw "Release tag '$tag' must start with 'v' (e.g. v1.1.1)." }
+          if (-not $tag.StartsWith("v")) { throw "Release tag '$tag' must start with 'v' (e.g. v1.2.0)." }
           [xml]$csproj = Get-Content ".\PipeDown.csproj"
           $csprojVer = ($csproj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1).Trim()
           if ($tag.TrimStart('v') -ne $csprojVer) {
@@ -113,6 +113,7 @@ jobs:
             $section = $Matches[1].Trim()
           }
           $notesPath = Join-Path $env:RUNNER_TEMP "release_notes.md"
+          $fence = '```'
           $notes = @"
           ## PipeDown $tag
 
@@ -128,9 +129,9 @@ jobs:
 
           ### Windows SmartScreen Note
           Because PipeDown builds are currently unsigned open-source binaries, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **More info** -> **Run anyway**, and verify your download hash against `SHA256SUMS.txt`:
-          ````powershell
+          ${fence}powershell
           Get-FileHash .\PipeDown_Setup.exe -Algorithm SHA256
-          ````
+          $fence
           "@
           $cleanNotes = ($notes -split "\r?\n" | ForEach-Object { $_ -replace '^          ', '' }) -join "`n"
           [System.IO.File]::WriteAllText($notesPath, $cleanNotes, (New-Object System.Text.UTF8Encoding($false)))

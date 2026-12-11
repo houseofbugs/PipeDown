@@ -19,8 +19,9 @@
     <FileVersion>1.2.0.0</FileVersion>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <Product>PipeDown</Product>
-    <Company>PipeDown</Company>
-    <Description>Local Windows Target Speaker Extraction and Background Voice Suppression Appliance</Description>
+    <Authors>Timothy Hoogland</Authors>
+    <Company>Timothy Hoogland</Company>
+    <Description>Local Windows 48 kHz AI Voice Isolator and Room-Voice Blocker</Description>
   </PropertyGroup>
 
   <ItemGroup>

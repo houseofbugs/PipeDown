@@ -146,7 +146,7 @@ public sealed class VoxLockTseEngine : IDisposable
 
         InitPolyphaseFir();
 
-        // Pre-seed 48k output ring with 1 step (1,536 zeros = 32 ms) so 256-sample hops never underrun
+        // Pre-seed 48k output ring with 1 step (2,304 zeros = 48 ms) so 256-sample hops never underrun
         _outWrite = Step48k;
         _outCount = Step48k;
 
@@ -222,7 +222,7 @@ public sealed class VoxLockTseEngine : IDisposable
             InterOpNumThreads = 1
         };
 
-        // Idle worker threads sleep immediately on OS futex between 32 ms chunks (zero busy-spin)
+        // Idle worker threads sleep immediately on OS futex between 48 ms chunks (zero busy-spin)
         so.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
 
         if (lockChunkDims)

@@ -46,8 +46,8 @@ public sealed class SpeakerEmbeddingProfile
 /// <summary>
 /// Dedicated Apache-2.0 WeSpeaker CAM++ 16 kHz Speaker Verification Engine (wespeaker_campp.onnx, 512-dim AAM-Softmax).
 /// - Computes exact Kaldi 80-bin log-mel filterbanks (25 ms Povey window, 10 ms shift, x32768 PCM scale, 0.97 pre-emphasis, per-bin CMN).
-/// - Runs asynchronously on a background worker every 64 ms over a 640 ms sliding window on DirectML GPU (or CPU fallback)
-///   so the WASAPI real-time audio callback experiences zero inference blocking!
+/// - Runs asynchronously on a background CPU worker (with AVX2/FMA-vectorized FFT, Mel filterbank, and cosine similarity)
+///   every 64 ms over a 640 ms sliding window so the WASAPI real-time audio callback experiences zero inference blocking!
 /// - Auto-normalizes room-distance speech (e.g. another person sitting nearby at their desk) for consistent cosine similarity.
 /// </summary>
 public sealed class CamPlusPlusEncoder : IDisposable

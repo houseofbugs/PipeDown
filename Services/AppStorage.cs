@@ -10,9 +10,9 @@ namespace PipeDown.Services;
 /// <summary>
 /// Persistent storage manager for %LOCALAPPDATA%\PipeDown:
 /// - settings.json              (UI, DSP, calibration &amp; routing preferences)
-/// - target_tse_profile.bin     (VoxLock v2 FP16 cross-attention conditioning tensors for My Voice)
+/// - target_tse_profile.bin     (VoxLock v2 cross-attention conditioning tensors for My Voice)
 /// - target_embedding.bin       (WeSpeaker CAM++ 512-dim L2-normalized embedding for My Voice)
-/// - blocked_embedding.bin      (WeSpeaker CAM++ 512-dim L2-normalized embedding for Blocked Voice)
+/// - blocked_embedding.bin      (WeSpeaker CAM++ 512-dim L2-normalized multi-slot embeddings for Blocked Voice)
 /// - last_mic_state.json        (Managed by CoreAudioCrashJournal for fail-safe mic restoration)
 /// </summary>
 public static class AppStorage
@@ -215,7 +215,7 @@ public static class AppStorage
             if (copied == 0)
                 return (false, "You haven't recorded any voices or saved any settings to back up yet.");
 
-            var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 1, 1);
+            var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 0);
             string manifest = JsonSerializer.Serialize(new
             {
                 FormatVersion = 1,

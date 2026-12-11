@@ -571,7 +571,7 @@ public sealed class AudioEngine : IDisposable
             if (hrStart != 0)
                 return true;
 
-            // Dedicated DSP + ONNX inference worker thread so heavy DX12/GPU frames never stall WASAPI packet draining
+            // Dedicated DSP + ONNX inference worker thread decoupled from real-time MMCSS Pro Audio WASAPI packet draining
             dspWorkerThread = new Thread(() =>
             {
                 const int hop = 256;

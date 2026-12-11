@@ -2,7 +2,7 @@
 PIPEDOWN — THIRD-PARTY OPEN-SOURCE LICENSES, NOTICES & ATTRIBUTIONS
 ================================================================================
 
-PipeDown is distributed under the MIT License (Copyright (c) 2026 houseofbugs).
+PipeDown is distributed under the MIT License (Copyright (c) 2026 Timothy Hoogland / houseofbugs).
 It incorporates or interfaces with the following open-source components,
 neural network weights, and runtimes:
 
@@ -34,8 +34,6 @@ Components:
   - Models/enroll.onnx
   - Models/chunk_int8.onnx
   - Models/wespeaker_campp.onnx
-  - Native/df.dll (DeepFilterNet3 v0.5.6 libDF C-API)
-  - Models/DeepFilterNet3_onnx.tar.gz
 
 Upstream Projects & Authors:
   - VoxLock: https://github.com/arbazsiddiqui/voxlock
@@ -186,7 +184,41 @@ NOTICE:
       License.
 
 ================================================================================
-2. XIPH.ORG RNNOISE (BSD 3-CLAUSE LICENSE)
+2. DEEPFILTERNET3 V0.5.6 (MIT LICENSE OR APACHE LICENSE 2.0)
+================================================================================
+
+Components:
+  - Native/df.dll (DeepFilterNet3 v0.5.6 libDF C-API, compiled from official Rust source)
+  - Models/DeepFilterNet3_onnx.tar.gz
+
+Repository: https://github.com/Rikorose/DeepFilterNet
+Copyright (c) 2022-2024 Hendrik Schröter and DeepFilterNet Contributors
+
+DeepFilterNet3 is dual-licensed under the MIT License or the Apache License,
+Version 2.0 (see Section 1 above for the full Apache License 2.0 text).
+
+MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+3. XIPH.ORG RNNOISE (BSD 3-CLAUSE LICENSE)
 ================================================================================
 
 Component: rnnoise.dll (Native/rnnoise.dll)
@@ -223,7 +255,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-3. MICROSOFT ONNX RUNTIME & .NET RUNTIME LIBRARIES (MIT LICENSE)
+4. MICROSOFT ONNX RUNTIME & .NET RUNTIME LIBRARIES (MIT LICENSE)
 ================================================================================
 
 Component: Microsoft.ML.OnnxRuntime (onnxruntime.dll)
@@ -250,7 +282,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-4. VB-AUDIO VIRTUAL CABLE ATTRIBUTION
+5. VB-AUDIO VIRTUAL CABLE ATTRIBUTION
 ================================================================================
 
 VB-Audio Virtual Cable:

@@ -64,8 +64,8 @@ PipeDown launches a **5-step Onboarding Guide** automatically on first run (and 
 - **Zero-GPU Pure CPU Architecture (`VoxLock v2 INT8` + `48 kHz DeepFilterNet3` Hybrid + Real `AVX2/FMA`):**
   - Runs 100% on your CPU using upstream **`VoxLock v2 INT8`** (`chunk_int8.onnx`, mixed INT8 LSTMs + FP32 STFT mask ops on ONNX Runtime `MLAS` AVX2/VNNI) paired with native **48 kHz `DeepFilterNet3`** (`df.dll`), eliminating all DirectML GPU contention, WDDM scheduling jitter, and ~80 MB of DirectML bloat.
   - Real C# **`Avx2` + `Fma`** hardware intrinsics accelerate the double-mirrored circular-buffer **91-tap Kaiser polyphase resampler** (`>70 dB` stopband at 8 kHz), WOLA overlap-add, RMS energy, and `CAM++` 512-pt FFT / Mel / cosine similarity loops.
-  - **Power Saver When Quiet (10s):** Pauses neural inference after 10 seconds of room silence (`0%` CPU load, zero busy-spin threads), waking instantaneously via a `32 ms` pre-roll buffer with zero clipped first syllables.
-  - Includes a toggleable **Smart Gaming Buffer** (`~85 ms` shock-absorber vs `~55 ms` Low-Latency) and **48 kHz Studio Voice Clarity (Hybrid)** mode in **Settings → System**.
+  - **Power Saver When Quiet (10s):** Pauses neural inference after 10 seconds of room silence (`0%` CPU load, zero busy-spin threads), waking instantaneously via a `48 ms` pre-roll buffer with zero clipped first syllables.
+  - Includes toggleable **Smooth Audio in Heavy Games** (`60 ms` anti-stutter cushion vs `32 ms` low-latency) and **48 kHz Studio Voice Clarity (Hybrid)** modes in **Settings → System**.
 - **Gamer Voice Guard & Quick In-Game Controls:**
   - **Quick `Mute Mic` (Cough / Privacy):** Clickless 1-click **`Mute Mic`** button on Home, System Tray, and global in-game shortcut silences your outbound microphone across Discord and every game at once (distinct from **Pause Filtering**).
   - **Late-Night Whisper Boost:** 1-click **`Whisper`** button on the Home footer, System Tray, and global shortcut smoothly lifts quiet `-42 dBFS` late-night whispers up to clear Discord volume (`+20.5 dB` speech-gated lift + `2.65 kHz` articulation boost) without pumping room noise.
@@ -74,11 +74,11 @@ PipeDown launches a **5-step Onboarding Guide** automatically on first run (and 
 - **Multi-Voice / Multi-Tone Blocklist & Smart Auto-Calibration:**
   - **My Voice (Keep):** Ensembles a dynamic vocal-range mosaic (quiet, normal, and loud callouts) into `VoxLock v2` + `WeSpeaker CAM++` (`512-dim`) with live mic-mute & level coaching during the 6–15s read-aloud recording.
   - **Blocked Voice (Mute — up to 4 slots):** Use **`+ Add`** to arm multiple vocal tones (casual speech + loud yelling) or up to 4 nearby speakers, clamping single-talk interference via a `16 ms`-lookahead half-cosine envelope (`5 ms` attack, `80 ms` release) to pure IEEE `0.0f` silence.
-  - **Auto-Tune Calibration & `.pipedown` Backup:** Automatically calculates optimal sensitivity and rejection thresholds from your enrolled profiles (with a 1-click **Auto-Tune** button in **Settings → Calibration**) and exports/imports portable `.pipedown` profile backups in **Settings → System**.
+  - **Auto-Tune Calibration & `.pipedown` Backup:** Automatically calculates optimal sensitivity and rejection thresholds from your enrolled profiles (with a 1-click **Auto-Tune** button in **Settings → Fine-Tune**) and exports/imports portable `.pipedown` profile backups in **Settings → System**.
   - **Double-Talk Preservation & Sample-Aligned Crossfade:** Keeps full 48 kHz `DeepFilterNet3` clarity during single-talk and smoothly crossfades (`<= 1` sample aligned) to `VoxLock v2 INT8` during double-talk with zero unfiltered high-band room bleed.
 - **SHA-256-Verified GitHub Auto-Updater & System Tray Power Controls:** Checks `api.github.com/repos/houseofbugs/PipeDown/releases/latest` (toggleable in **Settings → System**) and validates `SHA256SUMS.txt` before applying 1-click silent updates, plus full preset/mic/clamp switching right from the dark system tray menu.
 - **Plain-English Apple-Inspired Dark Interface, Smooth VU Meters & 4-Band Custom Vocal EQ:**
-  - Compact Home window (`520×690`) written in everyday non-technical language with a **17-bar Live Voice Visualizer**, smooth VU-style meter ballistics, ~250 ms crossfading status pill, 3-way segmented presets, **Voices** card, echo-safe **`Listen`** auto-shutoff, and a 10-second **Compare Your Voice** sheet.
+  - Compact Home window (`520×690`) written in everyday non-technical language with a **17-bar Live Voice Visualizer**, smooth VU-style meter ballistics, ~250 ms crossfading status pill, 3-way segmented presets, **Voices** card, echo-safe **`Listen`** auto-shutoff, and a 10-second **Compare Your Voice** (`Test`) sheet.
   - **Voice Tone Presets & Custom EQ (`Settings → Sound`):** 1-click vocal styles (**`Natural`**, **`Warm Podcast`**, **`Crisp Callouts`**, **`Smooth & Deep`**) plus a collapsible **`Custom EQ (Advanced)`** 4-band vocal equalizer (**Warmth**, **Body / Mud**, **Clarity**, **Air & Sparkle**) + adjustable **De-Esser** and inline **`Listen`** toggle.
   - In-window **Settings** (`Fine-Tune`, `Sound`, `Devices`, `Shortcuts`, `System`, `About`) with live voice-matching bars, microphone style presets (`Headset`, `Desk / USB`, `Podcast`, `Laptop`), global Raw Input pass-through shortcuts, and 1-click Windows Microphone Privacy fix detection.
 - **CoreAudio Crash-Recovery Journal & Hot-Plug Resilience:**
@@ -121,7 +121,7 @@ To verify and run safely:
 
 ## Privacy & Security
 
-- **100% Local Processing:** All audio capture, speaker embeddings, and `VoxLock v2` neural inference run strictly on your PC. Zero microphone audio or voiceprints ever leave your machine.
+- **100% Local Processing:** All audio capture, speaker embeddings, and local neural inference (`DeepFilterNet3`, `VoxLock v2 INT8`, `WeSpeaker CAM++`, and `Xiph RNNoise`) run strictly on your PC. Zero microphone audio or voiceprints ever leave your machine.
 - **Zero Telemetry:** No analytics, telemetry, or crash uploads. You can disable automatic GitHub Releases update checks anytime under **Settings → System → Check for Updates Automatically**.
 - **SHA-256 & Authenticode Verified Downloads:** In-app updates strictly pin GitHub HTTPS hosts and validate `SHA256SUMS.txt` digests before running. Virtual cable installation only runs on explicit user click, enforces HTTPS pinning to `download.vb-audio.com`, and checks `WinVerifyTrust` Authenticode + VB-Audio publisher identity prior to elevation. See [SECURITY.md](SECURITY.md) for details.
 
