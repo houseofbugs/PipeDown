@@ -163,6 +163,13 @@ public static class CoreAudioCrashJournal
                     return false;
                 }
 
+                // Never hijack or journal an unrelated webcam/fallback mic while waiting for the user's saved microphone
+                if (!string.IsNullOrWhiteSpace(selectedPhysicalMicId) &&
+                    !captures.Any(d => !d.IsVirtualCable && string.Equals(d.Id, selectedPhysicalMicId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return false;
+                }
+
                 var bestPhysical = AudioDeviceManager.SelectBestInputMicrophone(captures, selectedPhysicalMicId);
                 if (bestPhysical == null || bestPhysical.IsVirtualCable)
                 {
@@ -294,6 +301,65 @@ public static class CoreAudioCrashJournal
             catch (Exception ex)
             {
                 DiagnosticLogger.Error("RestorePhysicalMicAndClearJournal failed", ex);
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Restores individual Windows playback roles ONLY if a role was hijacked by a virtual cable endpoint
+    /// (e.g. during VB-Cable driver installation), preserving split Speakers + Headset Chat role setups.
+    /// </summary>
+    public static bool RestorePlaybackRolesIfHijackedByVirtual(
+        string? origConsoleId,
+        string? origMultimediaId,
+        string? origCommunicationsId,
+        string? fallbackRenderId)
+    {
+        lock (SyncLock)
+        {
+            try
+            {
+                var renders = AudioDeviceManager.GetRenderDevices();
+                string? fallback = (!string.IsNullOrWhiteSpace(fallbackRenderId) &&
+                                    renders.Any(r => string.Equals(r.Id, fallbackRenderId, StringComparison.OrdinalIgnoreCase) && !r.IsVirtualCable))
+                    ? fallbackRenderId
+                    : AudioDeviceManager.GetDefaultHeadphones(renders)?.Id;
+
+                if (!string.IsNullOrWhiteSpace(fallback) && IsVirtualEndpoint(renders, fallback))
+                    fallback = null;
+
+                string? ResolveValid(string? preferred) =>
+                    !string.IsNullOrWhiteSpace(preferred) &&
+                    renders.Any(r => string.Equals(r.Id, preferred, StringComparison.OrdinalIgnoreCase) && !r.IsVirtualCable)
+                        ? preferred
+                        : fallback;
+
+                (ERole Role, string? Target)[] checks =
+                [
+                    (ERole.eConsole, ResolveValid(origConsoleId)),
+                    (ERole.eMultimedia, ResolveValid(origMultimediaId)),
+                    (ERole.eCommunications, ResolveValid(origCommunicationsId))
+                ];
+
+                bool repaired = false;
+                foreach (var (role, targetId) in checks)
+                {
+                    if (string.IsNullOrWhiteSpace(targetId))
+                        continue;
+
+                    string? curId = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eRender, role);
+                    if (IsVirtualEndpoint(renders, curId))
+                    {
+                        repaired |= AudioDeviceManager.SetWindowsDefaultEndpointForRole(targetId, role);
+                    }
+                }
+
+                return repaired;
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.Error("RestorePlaybackRolesIfHijackedByVirtual failed", ex);
                 return false;
             }
         }

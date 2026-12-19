@@ -127,7 +127,7 @@ public static class DiagnosticLogger
         IReadOnlyList<AudioDeviceInfo> renders,
         int maxLogLines = 90)
     {
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 3, 0);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 4, 0);
         var uptime = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64));
         var journal = CoreAudioCrashJournal.ReadJournalSafe();
 
@@ -180,16 +180,19 @@ public static class DiagnosticLogger
 
     public static string BuildPreFilledGitHubIssueUrl(
         string scrubbedReport,
-        string shortSummaryTitle = "Startup / Audio Diagnostic Report")
+        string shortSummaryTitle = "Startup / Audio Diagnostic Report",
+        bool copiedToClipboard = true)
     {
         const int maxBodyChars = 2800;
         string body = scrubbedReport ?? "";
         if (body.Length > maxBodyChars)
         {
-            body = body[..maxBodyChars]
-                   + "\n...\n*(Full log copied to your clipboard — paste below if truncated)*\n```";
+            string truncNote = copiedToClipboard
+                ? "\n...\n*(Full log copied to your clipboard — paste below if truncated)*\n```"
+                : "\n...\n*(Clipboard was busy — open Settings -> System -> View Log to paste the full log below)*\n```";
+            body = body[..maxBodyChars] + truncNote;
         }
-        else
+        else if (copiedToClipboard)
         {
             body += "\n*(Full report was also copied to your clipboard.)*";
         }

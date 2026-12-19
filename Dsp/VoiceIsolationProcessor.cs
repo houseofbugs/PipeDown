@@ -465,6 +465,15 @@ public sealed class VoiceIsolationProcessor : IDisposable
         _isRecordingAbTest = true;
     }
 
+    public void CancelAbTestRecording()
+    {
+        _isRecordingAbTest = false;
+        _abRawBuffer = null;
+        _abProcessedBuffer = null;
+        _abWritePos = 0;
+        _abMaxSamples = 0;
+    }
+
     public bool IsRecordingAbTest => _isRecordingAbTest;
     public float AbTestProgress => _abMaxSamples <= 0 ? 0f : Math.Clamp((float)_abWritePos / _abMaxSamples, 0f, 1f);
     public (float[]? Raw, float[]? Processed) GetAbTestBuffers() => (_abRawBuffer, _abProcessedBuffer);

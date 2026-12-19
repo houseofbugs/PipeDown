@@ -1096,23 +1096,27 @@
 
                             <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Margin="0,0,0,14">
                                 <StackPanel>
-                                    <Grid Margin="15,12">
+                                    <StackPanel Margin="15,12,15,0">
+                                        <TextBlock Text="Troubleshooting Logs" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                        <TextBlock Text="Saved locally on your PC (no audio) · Usernames scrubbed when sharing" FontSize="11.2" Foreground="#8E8E93" TextWrapping="Wrap" Margin="0,1,0,0"/>
+                                    </StackPanel>
+                                    <Grid Margin="15,10,15,12">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                            <TextBlock Text="Troubleshooting Logs" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
-                                            <TextBlock Text="Saved locally on your PC (no audio) · Usernames scrubbed when sharing" FontSize="11.0" Foreground="#8E8E93" TextWrapping="Wrap" Margin="0,1,0,0"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                            <Button x:Name="ViewLogBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="8.5,6" FontSize="11.2" Margin="0,0,5,0"
-                                                    Content="View Log" ToolTip="Open pipedown.log in Notepad" Click="ViewDiagnosticLogBtn_Click"/>
-                                            <Button x:Name="CopyDiagBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="8.5,6" FontSize="11.2" Margin="0,0,5,0"
-                                                    Content="Copy Report" ToolTip="Copy scrubbed diagnostic summary &amp; recent logs to clipboard" Click="CopyDiagnosticReportBtn_Click"/>
-                                            <Button x:Name="SendDiagGitHubBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="8.5,6" FontSize="11.2"
-                                                    Content="Send ↗" ToolTip="Copy report and open a pre-filled GitHub Issue in your browser" Click="SendDiagnosticToGitHubBtn_Click"/>
-                                        </StackPanel>
+                                        <Button x:Name="ViewLogBtn" Grid.Column="0" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="10,6.5" FontSize="11.4"
+                                                HorizontalAlignment="Stretch"
+                                                Content="View Log" ToolTip="Open pipedown.log in Notepad" Click="ViewDiagnosticLogBtn_Click"/>
+                                        <Button x:Name="CopyDiagBtn" Grid.Column="2" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="10,6.5" FontSize="11.4"
+                                                HorizontalAlignment="Stretch"
+                                                Content="Copy Report" ToolTip="Copy scrubbed diagnostic summary &amp; recent logs to clipboard" Click="CopyDiagnosticReportBtn_Click"/>
+                                        <Button x:Name="SendDiagGitHubBtn" Grid.Column="4" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="10,6.5" FontSize="11.4"
+                                                HorizontalAlignment="Stretch"
+                                                Content="Send to GitHub ↗" ToolTip="Copy report and open a pre-filled GitHub Issue in your browser" Click="SendDiagnosticToGitHubBtn_Click"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -1133,7 +1137,7 @@
                                     <Grid Margin="15,12">
                                         <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                             <TextBlock Text="App Updates" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
-                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.2.3 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.2.4 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <Button x:Name="CheckUpdatesBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="11,6" FontSize="11.5"
                                                 Content="Check Now" ToolTip="Check online for a newer version of PipeDown"
@@ -1144,7 +1148,7 @@
                             </Border>
 
                             <Grid Margin="4,4,4,0">
-                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.2.3 · Safe Mic Recovery On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.2.4 · Safe Mic Recovery On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
                                 <Button Style="{StaticResource AppleDangerTextButtonStyle}" Content="Quit PipeDown"
                                         ToolTip="Close PipeDown completely and switch Windows back to your normal mic"
                                         HorizontalAlignment="Right" VerticalAlignment="Center" Click="FullExitButton_Click"/>
@@ -1164,7 +1168,7 @@
                                     </Border>
 
                                     <TextBlock Text="PipeDown" FontSize="20" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Center"/>
-                                    <TextBlock x:Name="AboutVersionText" Text="Version 1.2.3" FontSize="12" Foreground="#8E8E93"
+                                    <TextBlock x:Name="AboutVersionText" Text="Version 1.2.4" FontSize="12" Foreground="#8E8E93"
                                                HorizontalAlignment="Center" Margin="0,3,0,10"/>
                                     <TextBlock Text="Keeps your voice crystal clear in Discord and games while blocking other people talking in the same room — running 100% privately on your PC."
                                                FontSize="12" Foreground="#AEAEB2" TextAlignment="Center" TextWrapping="Wrap" LineHeight="17.5" MaxWidth="390"/>

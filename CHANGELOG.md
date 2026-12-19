@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.4 — Atomic Clipboard Copy Fix, Troubleshooting Logs UI Polish & Deep Audit Fixes
+
+- **Fixed `OpenClipboard Failed (0x800401D0 / CLIPBRD_E_CANT_OPEN)` (`Services/ClipboardHelper.cs`, `MainWindow.xaml.cs`, `Services/DiagnosticLogger.cs`):**
+  - Replaced WPF's two-step `OleSetClipboard` + `OleFlushClipboard` call with an atomic Win32 `OpenClipboard` → `EmptyClipboard` → `SetClipboardData(CF_UNICODETEXT)` retry loop (25 × 25 ms) plus WinForms STA retry fallback so copying diagnostic reports succeeds cleanly even with RDP (`rdpclip.exe`), clipboard history, remote-desktop tools, or clipboard monitors active.
+  - Added an automatic fallback that saves the scrubbed report to `%TEMP%\PipeDown_Diagnostic_Report.txt` and opens it in Notepad if another app keeps the Windows clipboard locked, and updated `Send to GitHub ↗` to reflect whether the full report was copied.
+- **Redesigned Troubleshooting Logs Card (`MainWindow.xaml`):**
+  - Stacked **Settings → System → Troubleshooting Logs** into two clean rows so the description spans full width without squeezing at `480px`–`520px`, with three evenly sized buttons (**`View Log`**, **`Copy Report`**, and **`Send to GitHub ↗`**).
+- **Boot-Wait, Routing & Split-Role Playback Safety (`MainWindow.xaml.cs`, `Audio/CoreAudioCrashJournal.cs`, `Services/VbCableInstaller.cs`):**
+  - Prevented PipeDown from switching Windows default mic or journaling an unselected webcam into `last_mic_state.json` (and stopped 3.5 s log spam) while waiting for a saved USB/wireless headset to power on at boot.
+  - Preserved manual **`Test in App Only (Not Sent to Discord)`** output selection across topology refreshes and the 45 s boot settle window.
+  - Preserved split gamer playback roles (e.g., Speakers for games + Headset for chat) during VB-Cable installation by only restoring playback roles actually hijacked by a virtual sink.
+- **Recording Guards, Update Concurrency & Portable Path Hardening (`MainWindow.xaml.cs`, `Dsp/VoiceIsolationProcessor.cs`, `Services/GitHubUpdater.cs`):**
+  - Added mic-ready checks before voice enrollment and 10-second A/B voice tests, auto-cancelled active recordings if the mic disconnects or is blocked by Windows Privacy, cleared A/B playback highlights when clips finish, and synced the hero status caption with unplugged/error states.
+  - Prevented startup and manual update checks from racing, and switched portable updater PowerShell commands to `-LiteralPath` with `[System.IO.Directory]::CreateDirectory` so paths containing `[` or `]` update reliably.
+  - Synced header/footer/about version labels dynamically from the assembly version and added an automated `ClipboardHelper` roundtrip test to `PipeDown.exe --check`.
+
 ## v1.2.3 — Windows Boot / Autostart Resilience & Local Rolling Diagnostic Log
 
 - **Boot-Resilient Audio Binding & Late-Device Recovery (`MainWindow.xaml.cs`, `Audio/AudioEngine.cs`, `Audio/AudioDeviceManager.cs`):**

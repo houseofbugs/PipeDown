@@ -94,6 +94,9 @@ public static class VbCableInstaller
 
             var preRenders = AudioDeviceManager.GetRenderDevices();
             var realHeadphones = AudioDeviceManager.GetDefaultHeadphones(preRenders);
+            string? origConsoleRender = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eRender, ERole.eConsole);
+            string? origMultiRender = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eRender, ERole.eMultimedia);
+            string? origCommRender = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eRender, ERole.eCommunications);
 
             byte[]? bytes = null;
 
@@ -185,8 +188,7 @@ public static class VbCableInstaller
                 await RunElevatedInstallerAsync(setupExe, "-i -h", Path.GetDirectoryName(setupExe)!);
                 await Task.Delay(2000);
                 AudioDeviceManager.RenameVbCableEndpointsToPipeDownNames();
-                if (realHeadphones != null)
-                    AudioDeviceManager.SetWindowsDefaultDevice(realHeadphones.Id);
+                CoreAudioCrashJournal.RestorePlaybackRolesIfHijackedByVirtual(origConsoleRender, origMultiRender, origCommRender, realHeadphones?.Id);
             }
 
             await Task.Delay(900);
@@ -194,10 +196,7 @@ public static class VbCableInstaller
             bool installed = AudioDeviceManager.GetRenderDevices().Any(d => d.IsVirtualCable);
             if (installed)
             {
-                if (realHeadphones != null)
-                {
-                    AudioDeviceManager.SetWindowsDefaultDevice(realHeadphones.Id);
-                }
+                CoreAudioCrashJournal.RestorePlaybackRolesIfHijackedByVirtual(origConsoleRender, origMultiRender, origCommRender, realHeadphones?.Id);
                 bool clearlyNamed = AudioDeviceManager.AreVbCableEndpointsNamedClearly();
                 return (true, clearlyNamed
                     ? $"All set! '{AudioDeviceManager.PipeDownMicName}' is ready and your headphones were kept as default."
@@ -376,6 +375,10 @@ public static class VbCableInstaller
             if (!VerifyVbAudioAuthenticodeSignature(setupExePath, out _))
                 return 3;
 
+            string? origConsoleRender = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eRender, ERole.eConsole);
+            string? origMultiRender = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eRender, ERole.eMultimedia);
+            string? origCommRender = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eRender, ERole.eCommunications);
+
             string workDir = Path.GetDirectoryName(setupExePath)!;
             using (var silentProc = Process.Start(new ProcessStartInfo
             {
@@ -417,10 +420,7 @@ public static class VbCableInstaller
             if (found)
             {
                 AudioDeviceManager.RenameVbCableEndpointsToPipeDownNames();
-                if (!string.IsNullOrWhiteSpace(restoreHeadphonesId))
-                {
-                    AudioDeviceManager.SetWindowsDefaultDevice(restoreHeadphonesId);
-                }
+                CoreAudioCrashJournal.RestorePlaybackRolesIfHijackedByVirtual(origConsoleRender, origMultiRender, origCommRender, restoreHeadphonesId);
             }
 
             return found ? 0 : 4;

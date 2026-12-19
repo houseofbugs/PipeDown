@@ -15,7 +15,7 @@ public sealed class UpdateCheckResult
 {
     public bool Success { get; init; }
     public bool IsUpdateAvailable { get; init; }
-    public Version CurrentVersion { get; init; } = new(1, 2, 3);
+    public Version CurrentVersion { get; init; } = new(1, 2, 4);
     public Version? LatestVersion { get; init; }
     public string LatestTag { get; init; } = "";
     public string ReleaseUrl { get; init; } = GitHubUpdater.ReleasesPageUrl;
@@ -38,7 +38,7 @@ public static class GitHubUpdater
 
     public static Version GetCurrentVersion()
     {
-        var v = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 3);
+        var v = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 4);
         return Normalize3Part(v);
     }
 
@@ -348,17 +348,17 @@ for ($i = 0; $i -lt 30; $i++) {{
     if (-not (Get-Process -Id $procId -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 500
 }}
-Get-ChildItem -Path '{stageDir.Replace("'", "''")}' -Recurse -File | ForEach-Object {{
+Get-ChildItem -LiteralPath '{stageDir.Replace("'", "''")}' -Recurse -File | ForEach-Object {{
     $rel = $_.FullName.Substring('{stageDir.Replace("'", "''")}'.Length).TrimStart('\')
     if ($rel -match '^AppData(\\|$)') {{ return }}
     $dest = Join-Path '{targetBase.Replace("'", "''")}' $rel
     $destDir = Split-Path -Parent $dest
-    if ($destDir) {{ New-Item -ItemType Directory -Force -Path $destDir | Out-Null }}
-    Copy-Item -Path $_.FullName -Destination $dest -Force
+    if ($destDir) {{ [System.IO.Directory]::CreateDirectory($destDir) | Out-Null }}
+    Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
 }}
 $exe = Join-Path '{targetBase.Replace("'", "''")}' 'PipeDown.exe'
-if (Test-Path $exe) {{ Start-Process -FilePath $exe -WorkingDirectory '{targetBase.Replace("'", "''")}' }}
-Remove-Item -Path '{tempDir.Replace("'", "''")}' -Recurse -Force
+if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe -WorkingDirectory '{targetBase.Replace("'", "''")}' }}
+Remove-Item -LiteralPath '{tempDir.Replace("'", "''")}' -Recurse -Force
 ";
                 File.WriteAllText(psPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                 Process.Start(new ProcessStartInfo

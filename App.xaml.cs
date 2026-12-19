@@ -858,6 +858,24 @@ public partial class App : System.Windows.Application
                 }
             }
 
+            // 11. Verify atomic Win32 ClipboardHelper roundtrip & preserve existing user clipboard text
+            {
+                bool savedPrev = ClipboardHelper.TryGetText(IntPtr.Zero, out string? prevClipboard);
+                const string probe = "PipeDown-Clipboard-Check-v1.2.4";
+                bool wroteOk = ClipboardHelper.TrySetText(probe, IntPtr.Zero, out string? clipErr);
+                bool readOk = wroteOk && ClipboardHelper.TryGetText(IntPtr.Zero, out string? clipReadBack) && string.Equals(clipReadBack, probe, StringComparison.Ordinal);
+                if (savedPrev && !string.IsNullOrEmpty(prevClipboard))
+                    ClipboardHelper.TrySetText(prevClipboard, IntPtr.Zero, out _);
+
+                Log($"[PipeDown Check] ClipboardHelper Atomic Roundtrip={readOk} (WriteOk={wroteOk}, Err='{clipErr ?? "none"}')");
+                if (!readOk)
+                {
+                    Log("[PipeDown Check] FAILED: ClipboardHelper atomic roundtrip failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 25;
+                }
+            }
+
             Log("[PipeDown Check] ALL CHECKS PASSED!");
             File.WriteAllText(reportPath, log.ToString());
             return 0;

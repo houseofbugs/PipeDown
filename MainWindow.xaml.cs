@@ -154,6 +154,7 @@ public partial class MainWindow : Window
     private UpdateCheckResult? _pendingUpdate;
     private bool _isCheckingUpdates;
     private bool _isUpdatingApp;
+    private bool _userSelectedTestInAppOnly;
     private DateTime _monitorStartedUtc;
 
     private static readonly string[] TargetReadAloudPrompts =
@@ -191,10 +192,11 @@ public partial class MainWindow : Window
 
         try { Icon = TrayIconBuilder.CreateWindowIcon(); } catch { }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 3, 0);
-        SystemVersionFooterText.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Safe Mic Recovery On";
-        LblUpdateStatus.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Up to date";
-        AboutVersionText.Text = $"Version {ver.Major}.{ver.Minor}.{ver.Build}";
+        var curVer = GitHubUpdater.GetCurrentVersion();
+        string verStr = $"{curVer.Major}.{curVer.Minor}.{curVer.Build}";
+        SystemVersionFooterText.Text = $"PipeDown v{verStr} · Safe Mic Recovery On";
+        LblUpdateStatus.Text = $"PipeDown v{verStr} · Up to date";
+        AboutVersionText.Text = $"Version {verStr}";
 
         _topologyCoalesceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _topologyCoalesceTimer.Tick += (_, _) =>
@@ -451,6 +453,10 @@ public partial class MainWindow : Window
             {
                 OutputCableCombo.SelectedItem = outputOptions.FirstOrDefault(o => string.Equals(o.Id, prevOutSel!.Id, StringComparison.OrdinalIgnoreCase)) ?? noneOption;
             }
+            else if (_userSelectedTestInAppOnly)
+            {
+                OutputCableCombo.SelectedItem = noneOption;
+            }
             else if (resolvedCable != null)
             {
                 OutputCableCombo.SelectedItem = outputOptions.FirstOrDefault(o => string.Equals(o.Id, resolvedCable.Id, StringComparison.OrdinalIgnoreCase)) ?? noneOption;
@@ -518,7 +524,8 @@ public partial class MainWindow : Window
 
         // 3. Re-assert PipeDown Microphone as Windows Default Mic during 45s boot settle window or right after reconnect
         bool inBootWindow = (DateTime.UtcNow - _appLaunchUtc).TotalSeconds <= BootSettleWindowSeconds;
-        if (_settings.AutoSwitchWindowsMic && resolvedCable != null && (inBootWindow || micJustArrived || cableJustArrived))
+        bool hasSelectedMicOnline = InputMicCombo.SelectedItem is AudioDeviceInfo { IsVirtualCable: false };
+        if (_settings.AutoSwitchWindowsMic && !_userSelectedTestInAppOnly && resolvedCable != null && hasSelectedMicOnline && (inBootWindow || micJustArrived || cableJustArrived))
         {
             var cableOutMic = AudioDeviceManager.FindVirtualCableCaptureEndpoint(_captureDevices);
             if (cableOutMic != null)
@@ -754,11 +761,16 @@ public partial class MainWindow : Window
         try
         {
             await Task.Delay(3000);
-            if (!_settings.AutoCheckUpdates || _isUpdatingApp)
+            if (!_settings.AutoCheckUpdates || _isUpdatingApp || _isCheckingUpdates)
                 return;
 
             var res = await GitHubUpdater.CheckForUpdateAsync();
-            await Dispatcher.InvokeAsync(() => ApplyUpdateCheckResult(res, userInitiated: false));
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (_isUpdatingApp || _isCheckingUpdates)
+                    return;
+                ApplyUpdateCheckResult(res, userInitiated: false);
+            });
         }
         catch { }
     }
@@ -1320,7 +1332,7 @@ public partial class MainWindow : Window
 
             OutputCableCombo.ItemsSource = outputOptions;
             var bestCable = AudioDeviceManager.SelectBestVirtualCableOutput(_renderDevices, _settings.PreferredOutputDeviceId);
-            OutputCableCombo.SelectedItem = bestCable != null
+            OutputCableCombo.SelectedItem = !_userSelectedTestInAppOnly && bestCable != null
                 ? outputOptions.FirstOrDefault(o => o.Id == bestCable.Id) ?? noneOption
                 : noneOption;
 
@@ -1329,7 +1341,7 @@ public partial class MainWindow : Window
             RestartAudioStream();
             UpdateCableBannerState(OutputCableCombo.SelectedItem as AudioDeviceInfo);
 
-            if (_settings.AutoSwitchWindowsMic && bestCable != null)
+            if (_settings.AutoSwitchWindowsMic && !_userSelectedTestInAppOnly && bestCable != null && selectedMic != null)
             {
                 ActivateVirtualMicInWindowsSafe();
             }
@@ -1726,6 +1738,14 @@ public partial class MainWindow : Window
         {
             desiredCaption = "Everyone Hears Silence";
         }
+        else if (_audioEngine.IsMicDisconnectedWaiting)
+        {
+            desiredCaption = "Waiting for Mic";
+        }
+        else if (!string.IsNullOrEmpty(_audioEngine.ActiveError))
+        {
+            desiredCaption = "Check Mic Settings";
+        }
         else if (!_settings.FilterEnabled)
         {
             desiredCaption = "Filtering Off";
@@ -1830,6 +1850,39 @@ public partial class MainWindow : Window
         // Voice Recording Progress + Friendly Live Coach
         if (_audioEngine.Processor.IsRecordingEnrollment)
         {
+            if (_audioEngine.IsMicDisconnectedWaiting || _audioEngine.IsMicPrivacyBlocked)
+            {
+                var abortedRole = _audioEngine.Processor.ActiveEnrollmentRole;
+                _audioEngine.Processor.CancelEnrollmentRecording();
+                EnrollmentModal.Visibility = Visibility.Collapsed;
+                if (OnboardingView.Visibility == Visibility.Visible)
+                {
+                    if (abortedRole == EnrollmentRole.TargetKeep)
+                    {
+                        WizTargetStatusLabel.Text = "Click Start Recording and read out loud";
+                        WizTargetTimeText.Text = "0.0s / 15s";
+                        WizTargetProgressBar.Value = 0;
+                        WizRecordTargetBtn.Content = "Start Recording";
+                        WizFinishTargetEarlyBtn.IsEnabled = false;
+                    }
+                    else
+                    {
+                        WizBlockedStatusLabel.Text = "Stay quiet while they read out loud";
+                        WizBlockedTimeText.Text = "0.0s / 15s";
+                        WizBlockedProgressBar.Value = 0;
+                        WizRecordBlockedBtn.Content = "Record Other Voice";
+                        WizFinishBlockedEarlyBtn.IsEnabled = false;
+                    }
+                }
+                ShowDarkDialog(
+                    "Recording Stopped",
+                    _audioEngine.IsMicPrivacyBlocked
+                        ? "Windows blocked access to your microphone during recording. Allow microphone access in Windows Privacy settings, then try again."
+                        : "Your microphone disconnected during recording. Reconnect it and try again.",
+                    "OK");
+                return;
+            }
+
             float p = _audioEngine.Processor.EnrollmentProgress * 100f;
             float elapsedSec = _audioEngine.Processor.EnrollmentElapsedSeconds;
             float totalSec = Math.Max(1f, _audioEngine.Processor.EnrollmentDurationSeconds);
@@ -1901,6 +1954,16 @@ public partial class MainWindow : Window
         // 10s Voice Check Sheet Progress
         if (_audioEngine.Processor.IsRecordingAbTest)
         {
+            if (_audioEngine.IsMicDisconnectedWaiting || _audioEngine.IsMicPrivacyBlocked)
+            {
+                _audioEngine.Processor.CancelAbTestRecording();
+                RecordAbBtn.Content = "Record 10-Second Test";
+                AbProgressBar.Value = 0;
+                AbTimeText.Text = "0.0s / 10s";
+                AbStatusText.Text = "Microphone disconnected — reconnect and try again.";
+                return;
+            }
+
             float progress = _audioEngine.Processor.AbTestProgress;
             int remSec = Math.Max(1, (int)Math.Ceiling((1f - progress) * 10f));
             double elapsedSec = Math.Clamp(progress * 10.0, 0.0, 10.0);
@@ -1919,6 +1982,11 @@ public partial class MainWindow : Window
             PlayRawBtn.IsEnabled = has;
             PlayCleanBtn.IsEnabled = has;
             AbStatusText.Text = has ? "Sample ready — compare below" : "Ready to record";
+        }
+        else if (!_audioEngine.IsPlayingClip && AbStatusText.Text.StartsWith("Playing ", StringComparison.Ordinal))
+        {
+            AbStatusText.Text = "Switch back and forth to hear the difference.";
+            ResetPlaybackButtonHighlights();
         }
     }
 
@@ -2421,7 +2489,9 @@ public partial class MainWindow : Window
     private void OutputCableCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        UpdateCableBannerState(OutputCableCombo.SelectedItem as AudioDeviceInfo);
+        var selectedOut = OutputCableCombo.SelectedItem as AudioDeviceInfo;
+        _userSelectedTestInAppOnly = selectedOut != null && string.IsNullOrEmpty(selectedOut.Id);
+        UpdateCableBannerState(selectedOut);
         RestartAudioStream();
         SaveSettingsOnly();
     }
@@ -2645,8 +2715,34 @@ public partial class MainWindow : Window
         _darkDialogPrimaryAction = null;
     }
 
+    private bool EnsureMicReadyForRecording()
+    {
+        if (_audioEngine.IsMicPrivacyBlocked)
+        {
+            ShowDarkDialog(
+                "Microphone Blocked by Windows",
+                "Allow desktop apps to access your microphone in Windows Privacy settings, then try again.",
+                "Open Privacy Settings",
+                onPrimary: VbCableInstaller.OpenWindowsMicPrivacySettings,
+                secondaryText: "Cancel");
+            return false;
+        }
+
+        if (!_audioEngine.IsRunning || _audioEngine.IsMicDisconnectedWaiting || !string.IsNullOrEmpty(_audioEngine.ActiveError))
+        {
+            ShowDarkDialog(
+                "Microphone Not Ready",
+                "Make sure your microphone is plugged in, switched on, and selected before recording.",
+                "OK");
+            return false;
+        }
+
+        return true;
+    }
+
     private void StartTargetEnrollmentBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (!EnsureMicReadyForRecording()) return;
         _modalEnrollRole = EnrollmentRole.TargetKeep;
         EnrollModalTitle.Text = "Record My Voice";
         EnrollModalInstruction.Text = "Read the paragraph below out loud in your normal voice while others nearby stay quiet:";
@@ -2673,6 +2769,7 @@ public partial class MainWindow : Window
 
     private void BeginBlockedModalEnrollment(bool appendSlot)
     {
+        if (!EnsureMicReadyForRecording()) return;
         _modalEnrollRole = EnrollmentRole.BlockedMute;
         EnrollModalTitle.Text = appendSlot
             ? $"Add Another Voice or Tone (#{Math.Min(CamPlusPlusEncoder.MaxBlockedVoiceSlots, _blockedEmbedding.VoiceSlotCount + 1)})"
@@ -2961,6 +3058,7 @@ public partial class MainWindow : Window
             {
                 WizDriverStatusSub.Text = "Waiting for Administrator permission to rename devices...";
                 var (_, msg) = await VbCableInstaller.RenameExistingVirtualDevicesElevatedAsync();
+                _userSelectedTestInAppOnly = false;
                 PopulateDevicesAndStartEngine();
                 WizDriverStatusSub.Text = msg;
             }
@@ -2968,6 +3066,8 @@ public partial class MainWindow : Window
             {
                 var progress = new Progress<string>(msg => WizDriverStatusSub.Text = msg);
                 var (_, resultMsg) = await VbCableInstaller.DownloadAndInstallConfirmedAsync(progress);
+                if (AudioDeviceManager.GetRenderDevices().Any(d => d.IsVirtualCable))
+                    _userSelectedTestInAppOnly = false;
                 PopulateDevicesAndStartEngine();
                 WizDriverStatusSub.Text = resultMsg;
             }
@@ -3009,6 +3109,7 @@ public partial class MainWindow : Window
 
     private void WizRecordTargetBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (!EnsureMicReadyForRecording()) return;
         WizTargetDoneBanner.Visibility = Visibility.Collapsed;
         WizTargetProgressBar.Value = 0;
         WizTargetTimeText.Text = "0.0s / 15s";
@@ -3028,6 +3129,7 @@ public partial class MainWindow : Window
 
     private void WizRecordBlockedBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (!EnsureMicReadyForRecording()) return;
         WizBlockedDoneBanner.Visibility = Visibility.Collapsed;
         WizBlockedProgressBar.Value = 0;
         WizBlockedTimeText.Text = "0.0s / 15s";
@@ -3214,6 +3316,7 @@ public partial class MainWindow : Window
     private void RecordAbBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_audioEngine.Processor.IsRecordingAbTest) return;
+        if (!EnsureMicReadyForRecording()) return;
         _audioEngine.MonitorEnabled = false;
         SyncMonitorButtonsVisual();
         _audioEngine.StopClipPlayback();
@@ -3320,6 +3423,8 @@ public partial class MainWindow : Window
             var progress = new Progress<string>(msg => VbInstallStatusText.Text = msg);
             var (_, resultMsg) = await VbCableInstaller.DownloadAndInstallConfirmedAsync(progress);
             VbInstallStatusText.Text = resultMsg;
+            if (AudioDeviceManager.GetRenderDevices().Any(d => d.IsVirtualCable))
+                _userSelectedTestInAppOnly = false;
             PopulateDevicesAndStartEngine();
             if (_renderDevices.Any(d => d.IsVirtualCable))
             {
@@ -3337,6 +3442,7 @@ public partial class MainWindow : Window
 
     private void ApplyWindowsDefaultsBtn_Click(object sender, RoutedEventArgs e)
     {
+        _userSelectedTestInAppOnly = false;
         PopulateDevicesAndStartEngine();
         ActivateVirtualMicInWindowsSafe();
         VbInstallStatusText.Text = $"Windows is now using {AudioDeviceManager.PipeDownMicName} (your real mic will be restored automatically when you quit).";
@@ -3468,11 +3574,28 @@ public partial class MainWindow : Window
             var caps = AudioDeviceManager.GetCaptureDevices();
             var rens = AudioDeviceManager.GetRenderDevices();
             string report = DiagnosticLogger.BuildDiagnosticReport(_audioEngine, _settings, caps, rens);
-            System.Windows.Clipboard.SetText(report);
-            ShowDarkDialog(
-                "Diagnostic Report Copied",
-                "A clean troubleshooting summary and recent startup logs (with Windows usernames and PC names removed) were copied to your clipboard.",
-                "OK");
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+
+            if (ClipboardHelper.TrySetText(report, hwnd, out string? clipErr))
+            {
+                ShowDarkDialog(
+                    "Diagnostic Report Copied",
+                    "A clean troubleshooting summary and recent startup logs (with Windows usernames and PC names removed) were copied to your clipboard.",
+                    "OK");
+                return;
+            }
+
+            DiagnosticLogger.Warn($"Clipboard copy failed after retries ({clipErr}); falling back to temp report file.");
+            if (ClipboardHelper.TryWriteFallbackReportFile(report, out string fallbackPath, out string? fileErr))
+            {
+                ShowDarkDialog(
+                    "Report Opened in Notepad",
+                    $"Another app was holding the Windows clipboard open, so PipeDown saved and opened the scrubbed report here:\n\n{fallbackPath}",
+                    "OK");
+                return;
+            }
+
+            ShowDarkDialog("Couldn't Copy Report", $"{clipErr}\n\nFallback file error: {fileErr}", "OK");
         }
         catch (Exception ex)
         {
@@ -3487,8 +3610,11 @@ public partial class MainWindow : Window
             var caps = AudioDeviceManager.GetCaptureDevices();
             var rens = AudioDeviceManager.GetRenderDevices();
             string report = DiagnosticLogger.BuildDiagnosticReport(_audioEngine, _settings, caps, rens);
-            try { System.Windows.Clipboard.SetText(report); } catch { }
-            string url = DiagnosticLogger.BuildPreFilledGitHubIssueUrl(report);
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            bool copied = ClipboardHelper.TrySetText(report, hwnd, out string? clipErr);
+            if (!copied)
+                DiagnosticLogger.Warn($"Send-to-GitHub clipboard copy skipped after retries ({clipErr}).");
+            string url = DiagnosticLogger.BuildPreFilledGitHubIssueUrl(report, copiedToClipboard: copied);
             OpenHttpsUrlSafe(url);
         }
         catch (Exception ex)
