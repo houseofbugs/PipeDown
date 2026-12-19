@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.3 — Windows Boot / Autostart Resilience & Local Rolling Diagnostic Log
+
+- **Boot-Resilient Audio Binding & Late-Device Recovery (`MainWindow.xaml.cs`, `Audio/AudioEngine.cs`, `Audio/AudioDeviceManager.cs`):**
+  - Persists `PreferredInputDeviceName` alongside `PreferredInputDeviceId` and waits silently for your saved headset/USB microphone during Windows boot instead of falling back to a webcam or motherboard mic and overwriting your preferences.
+  - Replaced the old drop-throttle on Windows audio endpoint events with a trailing-edge `250 ms` coalescer plus a `45 s` boot settle supervisor that auto-attaches late-enumerating virtual cables (`PipeDown Internal Audio`), wakes the saved mic on arrival, and re-asserts `PipeDown Microphone` if a USB dongle temporarily steals the default mic during login.
+  - Updated `AudioEngine` to retry transient WASAPI startup errors with exponential backoff (logging exact HRESULTs) instead of exiting the audio thread, and enabled startup update checks even when launched hidden via `--autostart`.
+- **100% Local Rolling Diagnostic Log & Scrubbed Issue Export (`Services/DiagnosticLogger.cs`, `MainWindow.xaml`, `SECURITY.md`):**
+  - Added a lightweight, zero-audio rolling log (`%LOCALAPPDATA%\PipeDown\pipedown.log`, `512 KB` cap + `.old.log` backup) recording startup args, device enumeration, `WASAPI` HRESULTs, hot-plug arrivals, and CoreAudio default-mic switches.
+  - Added **Troubleshooting Logs** in **Settings → System** (**`View Log`**, **`Copy Report`**, and **`Send ↗`** to open a pre-filled GitHub Issue) plus **`View Diagnostic Log`** in the system tray menu. Exported reports automatically scrub Windows usernames (`C:\Users\<User>`) and PC names.
+
 ## v1.2.2 — Hybrid Crossfade Phase-Lock, 10 ms Power-Saver Pre-Roll, CoreAudio Role Preservation & Win64 Interop Fix
 
 - **48 kHz Hybrid Crossfade Phase-Lock & `Full Muzzle` Strict Lock (`Dsp/VoiceIsolationProcessor.cs`, `Dsp/VoxLockTseEngine.cs`):**

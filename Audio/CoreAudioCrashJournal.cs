@@ -97,6 +97,8 @@ public static class CoreAudioCrashJournal
                 {
                     if (journal != null)
                         ClearJournal();
+                    if (renderStuckOnVirtual)
+                        DiagnosticLogger.Info("Startup recovery repaired Windows playback role stuck on virtual audio sink.");
                     return renderStuckOnVirtual;
                 }
 
@@ -109,6 +111,7 @@ public static class CoreAudioCrashJournal
 
                 if (string.IsNullOrWhiteSpace(candidateId))
                 {
+                    DiagnosticLogger.Warn($"Startup recovery saw stranded mic (journal={journalIndicatesCrash}, commVirtual={commStuckOnVirtual}, consoleVirtual={consoleStuckOnVirtual}, multiVirtual={multiStuckOnVirtual}) but no physical mic was active yet.");
                     ClearJournal();
                     return renderStuckOnVirtual;
                 }
@@ -130,10 +133,12 @@ public static class CoreAudioCrashJournal
                 recoverySummary = journalIndicatesCrash
                     ? $"Switched your Windows mic back to '{micName}' after PipeDown closed unexpectedly."
                     : $"Switched your Windows mic back to '{micName}'.";
+                DiagnosticLogger.Info($"Startup recovery restored physical mic '{micName}' (journalCrash={journalIndicatesCrash}, renderRepaired={renderStuckOnVirtual}).");
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                DiagnosticLogger.Error("Startup CoreAudio recovery failed", ex);
                 return false;
             }
         }
@@ -153,11 +158,17 @@ public static class CoreAudioCrashJournal
                 var captures = AudioDeviceManager.GetCaptureDevices();
                 var cableOutMic = AudioDeviceManager.FindVirtualCableCaptureEndpoint(captures);
                 if (cableOutMic == null)
+                {
+                    DiagnosticLogger.Warn("SwitchWindowsToVirtualCableWithJournal skipped: virtual cable capture endpoint not found.");
                     return false;
+                }
 
                 var bestPhysical = AudioDeviceManager.SelectBestInputMicrophone(captures, selectedPhysicalMicId);
                 if (bestPhysical == null || bestPhysical.IsVirtualCable)
+                {
+                    DiagnosticLogger.Warn("SwitchWindowsToVirtualCableWithJournal skipped: no physical microphone active yet.");
                     return false;
+                }
 
                 // Preserve any already-captured physical IDs if we are already switched during this session
                 var existing = _activeRecordInMemory ?? ReadJournalSafe();
@@ -204,14 +215,17 @@ public static class CoreAudioCrashJournal
                 bool switched = AudioDeviceManager.SetWindowsDefaultDevice(cableOutMic.Id);
                 if (!switched)
                 {
+                    DiagnosticLogger.Warn($"Failed to switch Windows default recording device to '{cableOutMic.Name}' ({cableOutMic.Id}).");
                     ClearJournal();
                     return false;
                 }
 
+                DiagnosticLogger.Info($"Switched Windows default mic to '{cableOutMic.Name}' (origPhysical='{bestPhysical.Name}').");
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                DiagnosticLogger.Error("SwitchWindowsToVirtualCableWithJournal failed", ex);
                 return false;
             }
         }
@@ -272,10 +286,14 @@ public static class CoreAudioCrashJournal
                     ClearJournal();
                 }
 
+                if (restoredAny)
+                    DiagnosticLogger.Info($"Restored physical mic defaults (console='{consoleId}', comm='{commId}', manual={forceManualRestore}).");
+
                 return restoredAny;
             }
-            catch
+            catch (Exception ex)
             {
+                DiagnosticLogger.Error("RestorePhysicalMicAndClearJournal failed", ex);
                 return false;
             }
         }

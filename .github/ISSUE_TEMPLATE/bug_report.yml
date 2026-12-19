@@ -12,7 +12,7 @@ body:
     attributes:
       label: PipeDown Version
       description: Version shown in Settings -> System or Settings -> About
-      placeholder: "v1.2.2"
+      placeholder: "v1.2.3"
     validations:
       required: true
   - type: dropdown
@@ -61,6 +61,11 @@ body:
     attributes:
       label: Expected behavior
       description: What you expected PipeDown to do instead
+  - type: textarea
+    id: diagnostic-log
+    attributes:
+      label: Diagnostic Report (Optional)
+      description: Paste the output of Settings -> System -> Copy Report (usernames and PC names are automatically removed)
   - type: checkboxes
     id: checklist
     attributes:

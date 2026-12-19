@@ -79,6 +79,7 @@ public partial class MainWindow : Window
     private Forms.ToolStripMenuItem? _trayWhisperItem;
     private Forms.ToolStripMenuItem? _trayMicMenu;
     private Forms.ToolStripMenuItem? _trayAboutItem;
+    private Forms.ToolStripMenuItem? _trayViewLogItem;
     private Forms.ToolStripMenuItem? _trayUpdateItem;
     private Forms.ToolStripMenuItem? _trayExitItem;
     private System.Drawing.Icon? _iconActive;
@@ -93,7 +94,10 @@ public partial class MainWindow : Window
     private readonly GlobalHotkeyManager _hotkeyManager = new();
     private OsdOverlayWindow? _osdWindow;
     private HotkeyAction? _recordingHotkeyTarget;
-    private long _lastTopologyRefreshTick;
+    private readonly DateTime _appLaunchUtc = DateTime.UtcNow;
+    private const double BootSettleWindowSeconds = 45.0;
+    private readonly DispatcherTimer _topologyCoalesceTimer;
+    private readonly DispatcherTimer _bootSettleTimer;
 
     private readonly List<Border> _vizBars = new(VisualizerBarCount);
     private readonly double[] _vizHeights = new double[VisualizerBarCount];
@@ -187,18 +191,39 @@ public partial class MainWindow : Window
 
         try { Icon = TrayIconBuilder.CreateWindowIcon(); } catch { }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 2, 0);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 3, 0);
         SystemVersionFooterText.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Safe Mic Recovery On";
         LblUpdateStatus.Text = $"PipeDown v{ver.Major}.{ver.Minor}.{ver.Build} · Up to date";
         AboutVersionText.Text = $"Version {ver.Major}.{ver.Minor}.{ver.Build}";
+
+        _topologyCoalesceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _topologyCoalesceTimer.Tick += (_, _) =>
+        {
+            _topologyCoalesceTimer.Stop();
+            ReconcileAudioTopologyAndRouting("topology-change");
+        };
+
+        _bootSettleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
+        _bootSettleTimer.Tick += (_, _) =>
+        {
+            if ((DateTime.UtcNow - _appLaunchUtc).TotalSeconds > BootSettleWindowSeconds + 3.0)
+            {
+                _bootSettleTimer.Stop();
+                return;
+            }
+            ReconcileAudioTopologyAndRouting("boot-settle");
+        };
 
         LoadSavedConfiguration();
         SetupSystemTray();
         PopulateDevicesAndStartEngine();
 
         _audioEngine.DeviceTopologyChanged += OnHardwareTopologyChanged;
+        _audioEngine.EndpointWatcher.DefaultDeviceChanged += OnDefaultDeviceChanged;
         _hotkeyManager.HotkeyPressed += OnGlobalHotkeyPressed;
         ApplyConfiguredHotkeys();
+
+        _bootSettleTimer.Start();
 
         _uiTimer = new DispatcherTimer(DispatcherPriority.Render)
         {
@@ -347,6 +372,11 @@ public partial class MainWindow : Window
     {
         _uiTimer.Stop();
         Hide();
+
+        if (_settings.AutoCheckUpdates && (_settings.HasCompletedOnboarding || _targetTseEnrollment.IsEnrolled))
+        {
+            _ = CheckForUpdatesOnStartupAsync();
+        }
     }
 
     private void SaveSettingsOnly()
@@ -356,16 +386,32 @@ public partial class MainWindow : Window
 
     private void OnHardwareTopologyChanged()
     {
-        long now = Environment.TickCount64;
-        if (now - Interlocked.Read(ref _lastTopologyRefreshTick) < 400)
-            return;
-        Interlocked.Exchange(ref _lastTopologyRefreshTick, now);
-
-        Dispatcher.BeginInvoke(RefreshDeviceDropdownsNonDestructive);
+        // Trailing-edge 250 ms coalescer: never drop the final device arrival in a USB enumeration burst
+        Dispatcher.BeginInvoke(() =>
+        {
+            _topologyCoalesceTimer.Stop();
+            _topologyCoalesceTimer.Start();
+        });
     }
 
-    private void RefreshDeviceDropdownsNonDestructive()
+    private void OnDefaultDeviceChanged(EDataFlow flow, ERole role, string? defaultDeviceId)
     {
+        if (flow == EDataFlow.eCapture && (DateTime.UtcNow - _appLaunchUtc).TotalSeconds <= BootSettleWindowSeconds)
+        {
+            OnHardwareTopologyChanged();
+        }
+        else if (flow == EDataFlow.eRender)
+        {
+            OnHardwareTopologyChanged();
+        }
+    }
+
+    private void ReconcileAudioTopologyAndRouting(string reason)
+    {
+        bool micJustArrived = false;
+        bool cableJustArrived = false;
+        AudioDeviceInfo? resolvedCable = null;
+
         _suppressUiEvents = true;
         try
         {
@@ -379,18 +425,116 @@ public partial class MainWindow : Window
             HomeInputMicCombo.ItemsSource = physCaptures;
             WizardMicCombo.ItemsSource = physCaptures;
 
-            string? curPrefId = _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId;
-            var match = physCaptures.FirstOrDefault(d => string.Equals(d.Id, curPrefId, StringComparison.OrdinalIgnoreCase));
+            // 1. Rebuild OutputCableCombo options and auto-attach virtual cable if it finished booting late
+            var noneOption = new AudioDeviceInfo
+            {
+                Id = "",
+                Name = "Test in App Only (Not Sent to Discord)",
+                IsVirtualCable = false
+            };
+            var outputOptions = new List<AudioDeviceInfo> { noneOption };
+            outputOptions.AddRange(_renderDevices.Where(d => d.IsVirtualCable));
+            outputOptions.AddRange(_renderDevices.Where(d => !d.IsVirtualCable).Select(d => new AudioDeviceInfo
+            {
+                Id = d.Id,
+                Name = $"{d.Name} [Speakers/Headphones]",
+                IsDefault = false,
+                IsVirtualCable = false
+            }));
+
+            var prevOutSel = OutputCableCombo.SelectedItem as AudioDeviceInfo;
+            bool userPickedSpeakers = prevOutSel != null && !string.IsNullOrEmpty(prevOutSel.Id) && !prevOutSel.IsVirtualCable;
+            OutputCableCombo.ItemsSource = outputOptions;
+
+            resolvedCable = AudioDeviceManager.SelectBestVirtualCableOutput(_renderDevices, _settings.PreferredOutputDeviceId);
+            if (userPickedSpeakers)
+            {
+                OutputCableCombo.SelectedItem = outputOptions.FirstOrDefault(o => string.Equals(o.Id, prevOutSel!.Id, StringComparison.OrdinalIgnoreCase)) ?? noneOption;
+            }
+            else if (resolvedCable != null)
+            {
+                OutputCableCombo.SelectedItem = outputOptions.FirstOrDefault(o => string.Equals(o.Id, resolvedCable.Id, StringComparison.OrdinalIgnoreCase)) ?? noneOption;
+                bool hadDifferentCable = !string.Equals(_audioEngine.ActiveOutputCableDeviceId, resolvedCable.Id, StringComparison.OrdinalIgnoreCase);
+                if (hadDifferentCable)
+                {
+                    _settings.PreferredOutputDeviceId = resolvedCable.Id;
+                    _audioEngine.UpdateOutputCableDevice(resolvedCable.Id);
+                    SaveSettingsOnly();
+                    cableJustArrived = true;
+                    DiagnosticLogger.Info($"Virtual cable output '{resolvedCable.Name}' came online and auto-attached (reason={reason}).");
+                }
+            }
+            else
+            {
+                OutputCableCombo.SelectedItem = noneOption;
+            }
+
+            UpdateCableBannerState(OutputCableCombo.SelectedItem as AudioDeviceInfo);
+
+            // 2. Resolve saved microphone (or initial default on first launch) without hijacking unrelated mics
+            var match = AudioDeviceManager.ResolveSavedOrInitialMicrophone(
+                _captureDevices,
+                _settings.PreferredInputDeviceId,
+                _settings.PreferredInputDeviceName,
+                out bool waitingForSavedMic);
+
             if (match != null)
             {
                 InputMicCombo.SelectedItem = match;
                 HomeInputMicCombo.SelectedItem = match;
                 WizardMicCombo.SelectedItem = match;
+
+                bool idChanged = !string.Equals(_settings.PreferredInputDeviceId, match.Id, StringComparison.OrdinalIgnoreCase);
+                bool nameMissing = !string.Equals(_settings.PreferredInputDeviceName, match.Name, StringComparison.OrdinalIgnoreCase);
+                bool needsEngineStartOrRebind = !_audioEngine.IsRunning ||
+                                                !string.Equals(_audioEngine.ActiveInputDeviceId, match.Id, StringComparison.OrdinalIgnoreCase);
+
+                if (idChanged || nameMissing)
+                {
+                    _settings.PreferredInputDeviceId = match.Id;
+                    _settings.PreferredInputDeviceName = match.Name;
+                    _settings.LastRealMicDeviceId = match.Id;
+                    PreferredMicUpdated?.Invoke(match.Id);
+                    SaveSettingsOnly();
+                }
+
+                if (needsEngineStartOrRebind || _audioEngine.IsMicDisconnectedWaiting)
+                {
+                    micJustArrived = true;
+                    DiagnosticLogger.Info($"Saved microphone '{match.Name}' detected (reason={reason}, engineRunning={_audioEngine.IsRunning}, waiting={_audioEngine.IsMicDisconnectedWaiting}).");
+                    RestartAudioStream();
+                }
+            }
+            else if (waitingForSavedMic && !_audioEngine.IsRunning &&
+                     (!string.IsNullOrWhiteSpace(_settings.PreferredInputDeviceId) || !string.IsNullOrWhiteSpace(_settings.PreferredInputDeviceName)))
+            {
+                RestartAudioStream();
             }
         }
         finally
         {
             _suppressUiEvents = false;
+        }
+
+        // 3. Re-assert PipeDown Microphone as Windows Default Mic during 45s boot settle window or right after reconnect
+        bool inBootWindow = (DateTime.UtcNow - _appLaunchUtc).TotalSeconds <= BootSettleWindowSeconds;
+        if (_settings.AutoSwitchWindowsMic && resolvedCable != null && (inBootWindow || micJustArrived || cableJustArrived))
+        {
+            var cableOutMic = AudioDeviceManager.FindVirtualCableCaptureEndpoint(_captureDevices);
+            if (cableOutMic != null)
+            {
+                string? curComm = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eCommunications);
+                string? curConsole = AudioDeviceManager.GetWindowsDefaultEndpointId(EDataFlow.eCapture, ERole.eConsole);
+                bool commOk = string.Equals(curComm, cableOutMic.Id, StringComparison.OrdinalIgnoreCase);
+                bool consoleOk = string.Equals(curConsole, cableOutMic.Id, StringComparison.OrdinalIgnoreCase);
+                if (!commOk || !consoleOk)
+                {
+                    if (ActivateVirtualMicInWindowsSafe())
+                    {
+                        DiagnosticLogger.Info($"Re-asserted '{cableOutMic.Name}' as Windows default mic (reason={reason}, commWasOk={commOk}, consoleWasOk={consoleOk}).");
+                    }
+                }
+            }
         }
     }
 
@@ -1015,6 +1159,9 @@ public partial class MainWindow : Window
             OpenSettingsView("about");
         });
 
+        _trayViewLogItem = new Forms.ToolStripMenuItem("View Diagnostic Log") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
+        _trayViewLogItem.Click += (_, _) => Dispatcher.Invoke(() => ViewDiagnosticLogBtn_Click(this, new RoutedEventArgs()));
+
         _trayUpdateItem = new Forms.ToolStripMenuItem("Check for Updates...") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
         _trayUpdateItem.Click += (_, _) => Dispatcher.Invoke(() =>
         {
@@ -1041,6 +1188,7 @@ public partial class MainWindow : Window
         menu.Items.Add(_trayMicMenu);
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(_trayAboutItem);
+        menu.Items.Add(_trayViewLogItem);
         menu.Items.Add(_trayUpdateItem);
         menu.Items.Add(_trayExitItem);
 
@@ -1131,15 +1279,26 @@ public partial class MainWindow : Window
             HomeInputMicCombo.ItemsSource = physCaptures;
             WizardMicCombo.ItemsSource = physCaptures;
 
-            var selectedMic = AudioDeviceManager.SelectBestInputMicrophone(_captureDevices, _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId);
+            var selectedMic = AudioDeviceManager.ResolveSavedOrInitialMicrophone(
+                _captureDevices,
+                _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId,
+                _settings.PreferredInputDeviceName,
+                out bool waitingForSavedMic);
             InputMicCombo.SelectedItem = selectedMic;
             HomeInputMicCombo.SelectedItem = selectedMic;
             WizardMicCombo.SelectedItem = selectedMic;
 
             if (selectedMic is { IsVirtualCable: false })
             {
+                _settings.PreferredInputDeviceId = selectedMic.Id;
+                _settings.PreferredInputDeviceName = selectedMic.Name;
                 _settings.LastRealMicDeviceId = selectedMic.Id;
                 PreferredMicUpdated?.Invoke(selectedMic.Id);
+                SaveSettingsOnly();
+            }
+            else if (waitingForSavedMic)
+            {
+                DiagnosticLogger.Info($"Startup: saved mic '{_settings.PreferredInputDeviceName ?? _settings.PreferredInputDeviceId}' not enumerated yet; waiting silently without overwriting preferences.");
             }
 
             var noneOption = new AudioDeviceInfo
@@ -1164,6 +1323,8 @@ public partial class MainWindow : Window
             OutputCableCombo.SelectedItem = bestCable != null
                 ? outputOptions.FirstOrDefault(o => o.Id == bestCable.Id) ?? noneOption
                 : noneOption;
+
+            DiagnosticLogger.Info($"PopulateDevices: captures={_captureDevices.Count}, renders={_renderDevices.Count}, selectedMic='{selectedMic?.Name ?? (waitingForSavedMic ? "(waiting)" : "(none)")}', cable='{bestCable?.Name ?? "(none)"}'.");
 
             RestartAudioStream();
             UpdateCableBannerState(OutputCableCombo.SelectedItem as AudioDeviceInfo);
@@ -1228,11 +1389,21 @@ public partial class MainWindow : Window
         var mic = InputMicCombo.SelectedItem as AudioDeviceInfo ?? HomeInputMicCombo.SelectedItem as AudioDeviceInfo;
         var outDev = OutputCableCombo.SelectedItem as AudioDeviceInfo;
 
-        _settings.PreferredInputDeviceId = mic?.Id;
-        string? outId = outDev?.Id;
-        _settings.PreferredOutputDeviceId = outDev is { IsVirtualCable: true } ? outDev.Id : null;
+        string? startMicId = mic?.Id ?? _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId;
+        string? startMicName = mic?.Name ?? _settings.PreferredInputDeviceName;
+        if (mic is { IsVirtualCable: false })
+        {
+            _settings.PreferredInputDeviceId = mic.Id;
+            _settings.PreferredInputDeviceName = mic.Name;
+        }
 
-        _audioEngine.Start(mic?.Id, mic?.Name, outId, _defaultHeadphones?.Id);
+        string? outId = outDev?.Id;
+        if (outDev is { IsVirtualCable: true })
+            _settings.PreferredOutputDeviceId = outDev.Id;
+        else if (outDev != null && !string.IsNullOrEmpty(outDev.Id))
+            _settings.PreferredOutputDeviceId = null;
+
+        _audioEngine.Start(startMicId, startMicName, outId, _defaultHeadphones?.Id);
     }
 
     // --- UI Synchronization & 30 FPS Telemetry Loop ---
@@ -2090,10 +2261,10 @@ public partial class MainWindow : Window
         base.OnClosing(e);
     }
 
-    private void ActivateVirtualMicInWindowsSafe()
+    private bool ActivateVirtualMicInWindowsSafe()
     {
         string? physMicId = _settings.LastRealMicDeviceId ?? _settings.PreferredInputDeviceId;
-        CoreAudioCrashJournal.SwitchWindowsToVirtualCableWithJournal(physMicId, _defaultHeadphones?.Id);
+        return CoreAudioCrashJournal.SwitchWindowsToVirtualCableWithJournal(physMicId, _defaultHeadphones?.Id);
     }
 
     public void RestoreRealMicInWindowsSafe()
@@ -2139,6 +2310,8 @@ public partial class MainWindow : Window
     {
         _forceExit = true;
         _uiTimer.Stop();
+        _topologyCoalesceTimer.Stop();
+        _bootSettleTimer.Stop();
         SaveSettingsOnly();
         _hotkeyManager.Dispose();
         _osdWindow?.DisposeClose();
@@ -2233,6 +2406,7 @@ public partial class MainWindow : Window
         if (mic is { IsVirtualCable: false })
         {
             _settings.PreferredInputDeviceId = mic.Id;
+            _settings.PreferredInputDeviceName = mic.Name;
             _settings.LastRealMicDeviceId = mic.Id;
             PreferredMicUpdated?.Invoke(mic.Id);
             if (_settings.AutoSwitchWindowsMic)
@@ -3266,6 +3440,61 @@ public partial class MainWindow : Window
         catch { }
 
         OpenHttpsUrlSafe("https://github.com/houseofbugs/PipeDown/blob/main/THIRD_PARTY_NOTICES.txt");
+    }
+
+    private void ViewDiagnosticLogBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string logPath = DiagnosticLogger.LogFilePath;
+            if (!System.IO.File.Exists(logPath))
+                DiagnosticLogger.Info("Diagnostic log opened by user.");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = logPath,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            ShowDarkDialog("Couldn't Open Log", $"Log location: {DiagnosticLogger.LogFilePath}\n\n{ex.Message}", "OK");
+        }
+    }
+
+    private void CopyDiagnosticReportBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var caps = AudioDeviceManager.GetCaptureDevices();
+            var rens = AudioDeviceManager.GetRenderDevices();
+            string report = DiagnosticLogger.BuildDiagnosticReport(_audioEngine, _settings, caps, rens);
+            System.Windows.Clipboard.SetText(report);
+            ShowDarkDialog(
+                "Diagnostic Report Copied",
+                "A clean troubleshooting summary and recent startup logs (with Windows usernames and PC names removed) were copied to your clipboard.",
+                "OK");
+        }
+        catch (Exception ex)
+        {
+            ShowDarkDialog("Couldn't Copy Report", ex.Message, "OK");
+        }
+    }
+
+    private void SendDiagnosticToGitHubBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var caps = AudioDeviceManager.GetCaptureDevices();
+            var rens = AudioDeviceManager.GetRenderDevices();
+            string report = DiagnosticLogger.BuildDiagnosticReport(_audioEngine, _settings, caps, rens);
+            try { System.Windows.Clipboard.SetText(report); } catch { }
+            string url = DiagnosticLogger.BuildPreFilledGitHubIssueUrl(report);
+            OpenHttpsUrlSafe(url);
+        }
+        catch (Exception ex)
+        {
+            ShowDarkDialog("Couldn't Open GitHub", ex.Message, "OK");
+        }
     }
 
     private static void OpenHttpsUrlSafe(string url)

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.2.2/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
+  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.2.3/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
 </p>
 
 <h1 align="center">PipeDown</h1>
@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.2.2-0A84FF?style=for-the-badge&logo=github" alt="Release v1.2.2" />
+    <img src="https://img.shields.io/badge/Release-v1.2.3-0A84FF?style=for-the-badge&logo=github" alt="Release v1.2.3" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
@@ -24,9 +24,9 @@
 
 ---
 
-## Download PipeDown v1.2.2
+## Download PipeDown v1.2.3
 
-**[Download Latest Release (`v1.2.2`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
+**[Download Latest Release (`v1.2.3`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
 
 | Package | Description |
 | :--- | :--- |
@@ -81,9 +81,10 @@ PipeDown launches a **5-step Onboarding Guide** automatically on first run (and 
   - Compact Home window (`520×690`) written in everyday non-technical language with a **17-bar Live Voice Visualizer**, smooth VU-style meter ballistics, ~250 ms crossfading status pill, 3-way segmented presets, **Voices** card, echo-safe **`Listen`** auto-shutoff, and a 10-second **Compare Your Voice** (`Test`) sheet.
   - **Voice Tone Presets & Custom EQ (`Settings → Sound`):** 1-click vocal styles (**`Natural`**, **`Warm Podcast`**, **`Crisp Callouts`**, **`Smooth & Deep`**) plus a collapsible **`Custom EQ (Advanced)`** 4-band vocal equalizer (**Warmth**, **Body / Mud**, **Clarity**, **Air & Sparkle**) + adjustable **De-Esser** and inline **`Listen`** toggle.
   - In-window **Settings** (`Fine-Tune`, `Sound`, `Devices`, `Shortcuts`, `System`, `About`) with live voice-matching bars, microphone style presets (`Headset`, `Desk / USB`, `Podcast`, `Laptop`), global Raw Input pass-through shortcuts, and 1-click Windows Microphone Privacy fix detection.
-- **CoreAudio Crash-Recovery Journal & Hot-Plug Resilience:**
+- **CoreAudio Crash-Recovery Journal, Boot Resilience & Local Diagnostic Logs:**
   - Atomically journals your real microphone in `%LOCALAPPDATA%\PipeDown\last_mic_state.json` before switching defaults to `PipeDown Microphone`, restoring automatically on clean exit, unhandled faults, or next launch.
-  - `IMMNotificationClient` hot-plug supervisor holds pure silence if a USB or wireless headset disconnects/sleeps and reconnects automatically.
+  - Boot-resilient startup waits silently for your saved headset/USB mic and late-loading virtual cable without hijacking unrelated mics, retries transient WASAPI startup errors automatically, and re-asserts `PipeDown Microphone` during the 45-second boot settle window when enabled.
+  - Writes a 100% local, zero-audio rolling diagnostic log (`%LOCALAPPDATA%\PipeDown\pipedown.log`, 512 KB cap) with **View Log**, **Copy Report**, and pre-filled **Send ↗** GitHub Issue actions in **Settings → System** (automatically scrubbing Windows usernames and PC names).
 - **On-Demand Verified Virtual Driver:** No proprietary third-party virtual driver binaries are bundled in the repository or public releases. When missing, Step 1 downloads the official package strictly over HTTPS from `https://download.vb-audio.com/` only on explicit click and verifies both `WinVerifyTrust` and VB-Audio's publisher certificate before UAC elevation.
 
 ---
@@ -122,7 +123,7 @@ To verify and run safely:
 ## Privacy & Security
 
 - **100% Local Processing:** All audio capture, speaker embeddings, and local neural inference (`DeepFilterNet3`, `VoxLock v2 INT8`, `WeSpeaker CAM++`, and `Xiph RNNoise`) run strictly on your PC. Zero microphone audio or voiceprints ever leave your machine.
-- **Zero Telemetry:** No analytics, telemetry, or crash uploads. You can disable automatic GitHub Releases update checks anytime under **Settings → System → Check for Updates Automatically**.
+- **Zero Telemetry:** No analytics, telemetry, or automatic background uploads. Local rolling diagnostics (`%LOCALAPPDATA%\PipeDown\pipedown.log`, 512 KB cap, zero audio data) stay strictly on disk unless you explicitly click **Copy Report** or **Send ↗** (which scrubs Windows usernames and PC names). You can disable automatic GitHub Releases update checks anytime under **Settings → System → Check for Updates Automatically**.
 - **SHA-256 & Authenticode Verified Downloads:** In-app updates strictly pin GitHub HTTPS hosts and validate `SHA256SUMS.txt` digests before running. Virtual cable installation only runs on explicit user click, enforces HTTPS pinning to `download.vb-audio.com`, and checks `WinVerifyTrust` Authenticode + VB-Audio publisher identity prior to elevation. See [SECURITY.md](SECURITY.md) for details.
 
 ---

@@ -92,16 +92,36 @@ public partial class App : System.Windows.Application
         _fallbackRealMicId = savedSettings.LastRealMicDeviceId ?? savedSettings.PreferredInputDeviceId;
 
         // Register global unhandled exception & process termination hooks ONLY for the primary owning instance
-        AppDomain.CurrentDomain.UnhandledException += (_, _) => EmergencyRestoreMic();
-        DispatcherUnhandledException += (_, _) => EmergencyRestoreMic();
-        TaskScheduler.UnobservedTaskException += (_, _) => { };
-        SessionEnding += (_, _) => EmergencyRestoreMic();
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) =>
+        {
+            if (ev.ExceptionObject is Exception ex)
+                DiagnosticLogger.Error("Unhandled AppDomain exception", ex);
+            EmergencyRestoreMic();
+        };
+        DispatcherUnhandledException += (_, ev) =>
+        {
+            DiagnosticLogger.Error("Unhandled UI Dispatcher exception", ev.Exception);
+            EmergencyRestoreMic();
+        };
+        TaskScheduler.UnobservedTaskException += (_, ev) =>
+        {
+            DiagnosticLogger.Error("Unobserved Task exception", ev.Exception);
+        };
+        SessionEnding += (_, _) =>
+        {
+            DiagnosticLogger.Info("Windows session ending; restoring microphone defaults if needed.");
+            EmergencyRestoreMic();
+        };
         Exit += (_, _) =>
         {
+            DiagnosticLogger.Info("PipeDown exiting cleanly.");
             EmergencyRestoreMic();
             ReleaseSingleInstanceResources();
         };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => EmergencyRestoreMic();
+
+        bool isAutostart = e.Args.Any(a => string.Equals(a, "--autostart", StringComparison.OrdinalIgnoreCase));
+        DiagnosticLogger.Info($"PipeDown starting (args=[{string.Join(' ', e.Args)}], autostart={isAutostart}, os={Environment.OSVersion}, uptimeMs={Environment.TickCount64}).");
 
         // Recover Windows physical microphone BEFORE opening MainWindow if prior session crashed or left CABLE Output stranded
         string? startupRecoveryBanner = null;
@@ -114,6 +134,8 @@ public partial class App : System.Windows.Application
                 AppStorage.SaveSettings(savedSettings);
             }
             startupRecoveryBanner = summary;
+            if (!string.IsNullOrWhiteSpace(summary))
+                DiagnosticLogger.Info($"Startup recovery banner: {summary}");
         }
 
         var mainWin = new MainWindow(startupRecoveryBanner);
@@ -139,9 +161,9 @@ public partial class App : System.Windows.Application
         }
         catch { }
 
-        bool isAutostart = e.Args.Any(a => string.Equals(a, "--autostart", StringComparison.OrdinalIgnoreCase));
         if (isAutostart && mainWin.ShouldHideToTrayOnAutostart)
         {
+            DiagnosticLogger.Info("Launching minimized to system tray (--autostart).");
             mainWin.StartHiddenInSystemTray();
         }
         else
@@ -779,6 +801,60 @@ public partial class App : System.Windows.Application
                     Log("[PipeDown Check] FAILED: FullMuzzle custom lock or post-switch hybrid phase alignment failed!");
                     File.WriteAllText(reportPath, log.ToString());
                     return 22;
+                }
+            }
+
+            // 9. Verify DiagnosticLogger rolling rotation, PII scrubbing & pre-filled GitHub Issue URL safety
+            {
+                string tmpLogDir = Path.Combine(Path.GetTempPath(), "pd_log_check_" + Guid.NewGuid().ToString("N")[..8]);
+                string tmpLog = Path.Combine(tmpLogDir, "pipedown.log");
+                string tmpOld = Path.Combine(tmpLogDir, "pipedown.old.log");
+                try
+                {
+                    DiagnosticLogger.WriteToPath(tmpLog, tmpOld, 128, "INFO", new string('A', 90));
+                    DiagnosticLogger.WriteToPath(tmpLog, tmpOld, 128, "INFO", new string('B', 90));
+                    DiagnosticLogger.WriteToPath(tmpLog, tmpOld, 128, "INFO", "Final entry");
+                    bool rolled = File.Exists(tmpOld) && File.Exists(tmpLog);
+
+                    string rawPii = $@"Path C:\Users\TestGamer\AppData\Local\PipeDown user={Environment.UserName} pc={Environment.MachineName}";
+                    string scrubbed = DiagnosticLogger.ScrubPii(rawPii);
+                    bool piiClean = !scrubbed.Contains("TestGamer", StringComparison.OrdinalIgnoreCase) &&
+                                    (Environment.UserName.Length < 2 || !scrubbed.Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase)) &&
+                                    (Environment.MachineName.Length < 2 || !scrubbed.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase));
+
+                    string issueUrl = DiagnosticLogger.BuildPreFilledGitHubIssueUrl(new string('X', 5000), "Boot test");
+                    bool urlSafe = issueUrl.StartsWith("https://github.com/houseofbugs/PipeDown/issues/new?", StringComparison.Ordinal) &&
+                                   issueUrl.Length < 7000;
+
+                    Log($"[PipeDown Check] DiagnosticLogger Rolled={rolled} | PiiScrubbed={piiClean} | IssueUrlSafe={urlSafe} (len={issueUrl.Length})");
+                    if (!rolled || !piiClean || !urlSafe)
+                    {
+                        Log("[PipeDown Check] FAILED: DiagnosticLogger verification failed!");
+                        File.WriteAllText(reportPath, log.ToString());
+                        return 23;
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(tmpLogDir, recursive: true); } catch { }
+                }
+            }
+
+            // 10. Verify ResolveSavedOrInitialMicrophone waits silently on missing preferred headset & rebinds by Name
+            {
+                var fakeBootDevices = new List<AudioDeviceInfo>
+                {
+                    new() { Id = "{cam-1}", Name = "HD Webcam Mic", IsDefault = true, IsVirtualCable = false }
+                };
+                var bootRes = AudioDeviceManager.ResolveSavedOrInitialMicrophone(fakeBootDevices, "{headset-old-guid}", "HyperX Cloud III Wireless", out bool waitFlag);
+                fakeBootDevices.Add(new AudioDeviceInfo { Id = "{headset-new-guid}", Name = "HyperX Cloud III Wireless", IsDefault = false, IsVirtualCable = false });
+                var wakeRes = AudioDeviceManager.ResolveSavedOrInitialMicrophone(fakeBootDevices, "{headset-old-guid}", "HyperX Cloud III Wireless", out bool waitAfterWake);
+                Log($"[PipeDown Check] Boot Mic Guard Waiting={waitFlag} (Null={bootRes == null}) | ReboundByName={wakeRes?.Id == "{headset-new-guid}"} (Waiting={waitAfterWake})");
+                if (!waitFlag || bootRes != null || waitAfterWake || wakeRes?.Id != "{headset-new-guid}")
+                {
+                    Log("[PipeDown Check] FAILED: ResolveSavedOrInitialMicrophone boot guard or name rebind failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 24;
                 }
             }
 

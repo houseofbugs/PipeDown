@@ -86,6 +86,7 @@ public sealed class FilterSettings
 
     // --- Routing & Lifecycle ---
     public string? PreferredInputDeviceId { get; set; }
+    public string? PreferredInputDeviceName { get; set; }
     public string? PreferredOutputDeviceId { get; set; }
     public string? LastRealMicDeviceId { get; set; }
     public bool MinimizeToTrayOnClose { get; set; } = true;

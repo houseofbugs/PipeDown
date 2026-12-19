@@ -59,6 +59,50 @@ public static class AudioDeviceManager
         return captureDevices.FirstOrDefault(d => !d.IsVirtualCable);
     }
 
+    /// <summary>
+    /// Resolves the user's saved physical microphone without hijacking an unrelated webcam or motherboard mic
+    /// when a preferred USB/wireless headset hasn't finished enumerating at Windows boot.
+    /// Falls back to the system default physical mic ONLY on first launch (when no mic has ever been saved).
+    /// </summary>
+    public static AudioDeviceInfo? ResolveSavedOrInitialMicrophone(
+        IReadOnlyList<AudioDeviceInfo> captureDevices,
+        string? savedId,
+        string? savedName,
+        out bool waitingForSavedMic)
+    {
+        bool hasSavedPreference = !string.IsNullOrWhiteSpace(savedId) || !string.IsNullOrWhiteSpace(savedName);
+        if (hasSavedPreference)
+        {
+            if (!string.IsNullOrWhiteSpace(savedId))
+            {
+                var exact = captureDevices.FirstOrDefault(d =>
+                    !d.IsVirtualCable && string.Equals(d.Id, savedId, StringComparison.OrdinalIgnoreCase));
+                if (exact != null)
+                {
+                    waitingForSavedMic = false;
+                    return exact;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(savedName))
+            {
+                var byName = captureDevices.FirstOrDefault(d =>
+                    !d.IsVirtualCable && string.Equals(d.Name, savedName, StringComparison.OrdinalIgnoreCase));
+                if (byName != null)
+                {
+                    waitingForSavedMic = false;
+                    return byName;
+                }
+            }
+
+            waitingForSavedMic = true;
+            return null;
+        }
+
+        waitingForSavedMic = false;
+        return SelectBestInputMicrophone(captureDevices, null);
+    }
+
     public static AudioDeviceInfo? FindVirtualCableCaptureEndpoint(IReadOnlyList<AudioDeviceInfo> captureDevices)
     {
         return captureDevices.FirstOrDefault(d =>

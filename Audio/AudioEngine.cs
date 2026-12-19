@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using PipeDown.Dsp;
+using PipeDown.Services;
 
 namespace PipeDown.Audio;
 
@@ -19,11 +20,20 @@ public sealed class AudioEngine : IDisposable
     private readonly AudioEndpointWatcher _endpointWatcher = new();
     private readonly AutoResetEvent _hotplugWakeEvent = new(false);
 
+    private enum CaptureSessionOutcome
+    {
+        Stopped = 0,
+        Disconnected = 1,
+        TransientError = 2,
+        PrivacyBlocked = 3
+    }
+
     private Thread? _workerThread;
     private volatile bool _running;
     private volatile bool _gamingBufferMode = true;
     private int _topologyDirtyFlag;
     private int _monitorDeviceDirtyFlag;
+    private int _cableDeviceDirtyFlag;
 
     private volatile string? _inputDeviceId;
     private volatile string? _inputDeviceName;
@@ -44,6 +54,7 @@ public sealed class AudioEngine : IDisposable
     public bool IsMicDisconnectedWaiting => _isMicDisconnectedWaiting;
     public bool IsMicPrivacyBlocked => _isMicPrivacyBlocked;
     public string? ActiveInputDeviceId => _inputDeviceId;
+    public string? ActiveOutputCableDeviceId => _outputCableDeviceId;
 
     public bool GamingBufferMode
     {
@@ -93,12 +104,14 @@ public sealed class AudioEngine : IDisposable
         _isMicPrivacyBlocked = false;
         ActiveError = null;
 
-        if (string.IsNullOrWhiteSpace(_inputDeviceId))
+        if (string.IsNullOrWhiteSpace(_inputDeviceId) && string.IsNullOrWhiteSpace(_inputDeviceName))
         {
             ActiveError = "No microphone selected";
+            DiagnosticLogger.Warn("AudioEngine.Start called with no input device ID or name.");
             return;
         }
 
+        DiagnosticLogger.Info($"AudioEngine starting (micName='{_inputDeviceName ?? "(none)"}', micId='{_inputDeviceId ?? "(none)"}', cableOutId='{_outputCableDeviceId ?? "(none)"}').");
         _running = true;
         _workerThread = new Thread(SupervisorAudioLoop)
         {
@@ -141,6 +154,16 @@ public sealed class AudioEngine : IDisposable
             return;
         _monitorDeviceId = monitorHeadphonesId;
         Interlocked.Exchange(ref _monitorDeviceDirtyFlag, 1);
+    }
+
+    public void UpdateOutputCableDevice(string? outputCableDeviceId)
+    {
+        if (string.Equals(_outputCableDeviceId, outputCableDeviceId, StringComparison.OrdinalIgnoreCase))
+            return;
+        _outputCableDeviceId = outputCableDeviceId;
+        Interlocked.Exchange(ref _cableDeviceDirtyFlag, 1);
+        _hotplugWakeEvent.Set();
+        DiagnosticLogger.Info($"AudioEngine output cable updated to '{outputCableDeviceId ?? "(none)"}'.");
     }
 
     public bool IsPlayingClip => _clipSamples != null;
@@ -373,6 +396,7 @@ public sealed class AudioEngine : IDisposable
         catch { }
 
         float[] silence10Ms = new float[480];
+        int consecutiveErrors = 0;
 
         try
         {
@@ -381,6 +405,9 @@ public sealed class AudioEngine : IDisposable
                 string? targetMicId = ResolveReconnectablePreferredMicId();
                 if (string.IsNullOrWhiteSpace(targetMicId))
                 {
+                    if (!_isMicDisconnectedWaiting)
+                        DiagnosticLogger.Info($"Waiting for saved microphone '{_inputDeviceName ?? _inputDeviceId ?? "(unknown)"}' to come online...");
+
                     _isMicDisconnectedWaiting = true;
                     ActiveError = null;
                     _processor.ReportDisconnectedSilenceState();
@@ -388,11 +415,30 @@ public sealed class AudioEngine : IDisposable
                     WasapiRenderEndpoint? silentCable = null;
                     try
                     {
+                        Interlocked.Exchange(ref _cableDeviceDirtyFlag, 0);
                         if (!string.IsNullOrWhiteSpace(_outputCableDeviceId))
                             silentCable = WasapiRenderEndpoint.Open(_outputCableDeviceId);
 
+                        long lastCableRetryStamp = Stopwatch.GetTimestamp();
                         while (_running)
                         {
+                            if (Interlocked.Exchange(ref _cableDeviceDirtyFlag, 0) != 0)
+                            {
+                                silentCable?.Dispose();
+                                silentCable = !string.IsNullOrWhiteSpace(_outputCableDeviceId)
+                                    ? WasapiRenderEndpoint.Open(_outputCableDeviceId)
+                                    : null;
+                            }
+                            else if (silentCable == null && !string.IsNullOrWhiteSpace(_outputCableDeviceId))
+                            {
+                                long nowCable = Stopwatch.GetTimestamp();
+                                if (nowCable - lastCableRetryStamp >= Stopwatch.Frequency)
+                                {
+                                    lastCableRetryStamp = nowCable;
+                                    silentCable = WasapiRenderEndpoint.Open(_outputCableDeviceId);
+                                }
+                            }
+
                             silentCable?.WriteMonoSamples(silence10Ms);
                             if (_hotplugWakeEvent.WaitOne(10))
                             {
@@ -416,17 +462,27 @@ public sealed class AudioEngine : IDisposable
 
                 _inputDeviceId = targetMicId;
                 _isMicDisconnectedWaiting = false;
-                ActiveError = null;
 
-                bool disconnectedDuringStream = RunActiveCaptureSession(targetMicId);
-                if (_running && disconnectedDuringStream)
+                CaptureSessionOutcome outcome = RunActiveCaptureSession(targetMicId, ref consecutiveErrors);
+                if (!_running || outcome == CaptureSessionOutcome.Stopped)
+                    break;
+
+                if (outcome == CaptureSessionOutcome.Disconnected)
                 {
                     _isMicDisconnectedWaiting = true;
-                    Thread.Sleep(50);
+                    _hotplugWakeEvent.WaitOne(80);
                 }
-                else if (_running)
+                else if (outcome == CaptureSessionOutcome.PrivacyBlocked)
                 {
-                    break;
+                    _hotplugWakeEvent.WaitOne(1500);
+                }
+                else
+                {
+                    consecutiveErrors++;
+                    int delayMs = Math.Min(2000, 250 * (1 << Math.Min(3, consecutiveErrors - 1)));
+                    if (consecutiveErrors <= 5 || consecutiveErrors % 10 == 0)
+                        DiagnosticLogger.Warn($"Transient WASAPI session error on '{_inputDeviceName ?? targetMicId}' (attempt {consecutiveErrors}, retrying in {delayMs} ms): {ActiveError ?? "unknown"}");
+                    _hotplugWakeEvent.WaitOne(delayMs);
                 }
             }
         }
@@ -459,7 +515,7 @@ public sealed class AudioEngine : IDisposable
         return null;
     }
 
-    private unsafe bool RunActiveCaptureSession(string activeMicId)
+    private unsafe CaptureSessionOutcome RunActiveCaptureSession(string activeMicId, ref int consecutiveErrors)
     {
         IMMDevice? capDevice = null;
         IAudioClient? capClient = null;
@@ -479,7 +535,7 @@ public sealed class AudioEngine : IDisposable
         {
             capDevice = AudioDeviceManager.GetNativeDeviceById(activeMicId);
             if (capDevice == null)
-                return true;
+                return CaptureSessionOutcome.Disconnected;
 
             Guid iidClient = WasapiGuids.IID_IAudioClient;
             int hrAct = capDevice.Activate(ref iidClient, NativeMethods.CLSCTX_ALL, IntPtr.Zero, out object clientObj);
@@ -487,11 +543,14 @@ public sealed class AudioEngine : IDisposable
             {
                 _isMicPrivacyBlocked = true;
                 ActiveError = "Mic blocked by Windows Privacy";
-                return false;
+                DiagnosticLogger.Warn($"IMMDevice.Activate returned E_ACCESSDENIED (0x{hrAct:X8}) for '{_inputDeviceName ?? activeMicId}'.");
+                return CaptureSessionOutcome.PrivacyBlocked;
             }
             if (hrAct != 0 || clientObj is not IAudioClient cClient)
             {
-                return true;
+                ActiveError = "Waiting for microphone...";
+                DiagnosticLogger.Warn($"IMMDevice.Activate failed (hr=0x{hrAct:X8}) for '{_inputDeviceName ?? activeMicId}'.");
+                return CaptureSessionOutcome.TransientError;
             }
             capClient = cClient;
 
@@ -508,7 +567,8 @@ public sealed class AudioEngine : IDisposable
                 {
                     _isMicPrivacyBlocked = true;
                     ActiveError = "Mic blocked by Windows Privacy";
-                    return false;
+                    DiagnosticLogger.Warn($"IAudioClient.Initialize(1ch, event) returned E_ACCESSDENIED (0x{hrInit:X8}).");
+                    return CaptureSessionOutcome.PrivacyBlocked;
                 }
 
                 capChannels = 2;
@@ -518,7 +578,8 @@ public sealed class AudioEngine : IDisposable
                     {
                         _isMicPrivacyBlocked = true;
                         ActiveError = "Mic blocked by Windows Privacy";
-                        return false;
+                        DiagnosticLogger.Warn($"IAudioClient.Initialize(2ch, event) returned E_ACCESSDENIED (0x{hrInit:X8}).");
+                        return CaptureSessionOutcome.PrivacyBlocked;
                     }
 
                     capFlags = NativeMethods.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | NativeMethods.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
@@ -532,7 +593,8 @@ public sealed class AudioEngine : IDisposable
                         {
                             _isMicPrivacyBlocked = true;
                             ActiveError = "Mic blocked by Windows Privacy";
-                            return false;
+                            DiagnosticLogger.Warn($"IAudioClient.Initialize(1ch, poll) returned E_ACCESSDENIED (0x{hrInit:X8}).");
+                            return CaptureSessionOutcome.PrivacyBlocked;
                         }
 
                         capChannels = 2;
@@ -542,11 +604,13 @@ public sealed class AudioEngine : IDisposable
                             {
                                 _isMicPrivacyBlocked = true;
                                 ActiveError = "Mic blocked by Windows Privacy";
-                                return false;
+                                DiagnosticLogger.Warn($"IAudioClient.Initialize(2ch, poll) returned E_ACCESSDENIED (0x{hrInit:X8}).");
+                                return CaptureSessionOutcome.PrivacyBlocked;
                             }
 
-                            ActiveError = "Couldn't open this microphone — try picking another mic";
-                            return false;
+                            ActiveError = "Couldn't open this microphone — retrying...";
+                            DiagnosticLogger.Warn($"IAudioClient.Initialize failed all modes (last hr=0x{hrInit:X8}) for '{_inputDeviceName ?? activeMicId}'.");
+                            return CaptureSessionOutcome.TransientError;
                         }
                     }
                 }
@@ -558,13 +622,16 @@ public sealed class AudioEngine : IDisposable
             }
 
             Guid iidCap = WasapiGuids.IID_IAudioCaptureClient;
-            if (capClient.GetService(ref iidCap, out object capObj) != 0 || capObj is not IAudioCaptureClient cService)
+            int hrSvc = capClient.GetService(ref iidCap, out object capObj);
+            if (hrSvc != 0 || capObj is not IAudioCaptureClient cService)
             {
                 ActiveError = "Couldn't start listening to this microphone";
-                return false;
+                DiagnosticLogger.Warn($"GetService(IAudioCaptureClient) failed (hr=0x{hrSvc:X8}).");
+                return CaptureSessionOutcome.TransientError;
             }
             capService = cService;
 
+            Interlocked.Exchange(ref _cableDeviceDirtyFlag, 0);
             if (!string.IsNullOrWhiteSpace(_outputCableDeviceId))
             {
                 cableEndpoint = WasapiRenderEndpoint.Open(_outputCableDeviceId);
@@ -575,10 +642,20 @@ public sealed class AudioEngine : IDisposable
             {
                 _isMicPrivacyBlocked = true;
                 ActiveError = "Mic blocked by Windows Privacy";
-                return false;
+                DiagnosticLogger.Warn($"IAudioClient.Start returned E_ACCESSDENIED (0x{hrStart:X8}).");
+                return CaptureSessionOutcome.PrivacyBlocked;
             }
             if (hrStart != 0)
-                return true;
+            {
+                ActiveError = "Waiting for microphone...";
+                DiagnosticLogger.Warn($"IAudioClient.Start failed (hr=0x{hrStart:X8}) for '{_inputDeviceName ?? activeMicId}'.");
+                return CaptureSessionOutcome.TransientError;
+            }
+
+            consecutiveErrors = 0;
+            _isMicPrivacyBlocked = false;
+            ActiveError = null;
+            DiagnosticLogger.Info($"WASAPI capture active: mic='{_inputDeviceName ?? activeMicId}', ch={capChannels}, eventMode={captureEvent != null}, cableOpen={cableEndpoint != null}.");
 
             // Dedicated DSP + ONNX inference worker thread decoupled from real-time MMCSS Pro Audio WASAPI packet draining
             dspWorkerThread = new Thread(() =>
@@ -646,11 +723,30 @@ public sealed class AudioEngine : IDisposable
                     Thread.Sleep(4);
 
                 long nowStamp = Stopwatch.GetTimestamp();
+                if (Interlocked.Exchange(ref _cableDeviceDirtyFlag, 0) != 0)
+                {
+                    cableEndpoint?.Dispose();
+                    cableEndpoint = !string.IsNullOrWhiteSpace(_outputCableDeviceId)
+                        ? WasapiRenderEndpoint.Open(_outputCableDeviceId)
+                        : null;
+                    DiagnosticLogger.Info($"Rebound live virtual output cable (open={cableEndpoint != null}).");
+                }
+
                 if (Interlocked.Exchange(ref _topologyDirtyFlag, 0) != 0 || (nowStamp - lastPresenceCheckStamp) >= oneSecondTicks)
                 {
                     lastPresenceCheckStamp = nowStamp;
                     if (!AudioDeviceManager.IsActiveDevicePresent(activeMicId))
-                        return true;
+                    {
+                        DiagnosticLogger.Info($"Active microphone '{_inputDeviceName ?? activeMicId}' disappeared; switching to waiting mode.");
+                        return CaptureSessionOutcome.Disconnected;
+                    }
+
+                    if (cableEndpoint == null && !string.IsNullOrWhiteSpace(_outputCableDeviceId))
+                    {
+                        cableEndpoint = WasapiRenderEndpoint.Open(_outputCableDeviceId);
+                        if (cableEndpoint != null)
+                            DiagnosticLogger.Info("Virtual output cable came online and attached successfully.");
+                    }
                 }
 
                 bool needMonitor = _monitorEnabled || _clipSamples != null;
@@ -681,7 +777,8 @@ public sealed class AudioEngine : IDisposable
                         hrNext == NativeMethods.AUDCLNT_E_RESOURCES_INVALIDATED ||
                         hrNext == NativeMethods.AUDCLNT_E_SERVICE_NOT_RUNNING)
                     {
-                        return true;
+                        DiagnosticLogger.Warn($"GetNextPacketSize invalidated (hr=0x{hrNext:X8}).");
+                        return CaptureSessionOutcome.Disconnected;
                     }
 
                     if (hrNext != 0 || packetFrames == 0)
@@ -689,7 +786,10 @@ public sealed class AudioEngine : IDisposable
 
                     int hrBuf = capService.GetBuffer(out IntPtr dataPtr, out uint framesRead, out uint bufferFlags, out _, out _);
                     if (hrBuf == NativeMethods.AUDCLNT_E_DEVICE_INVALIDATED || hrBuf == NativeMethods.AUDCLNT_E_RESOURCES_INVALIDATED)
-                        return true;
+                    {
+                        DiagnosticLogger.Warn($"GetBuffer invalidated (hr=0x{hrBuf:X8}).");
+                        return CaptureSessionOutcome.Disconnected;
+                    }
                     if (hrBuf != 0)
                         break;
 
@@ -830,22 +930,25 @@ public sealed class AudioEngine : IDisposable
                 }
             }
 
-            return false;
+            return CaptureSessionOutcome.Stopped;
         }
         catch (COMException ex) when (ex.HResult == HrAccessDenied)
         {
             _isMicPrivacyBlocked = true;
             ActiveError = "Mic blocked by Windows Privacy";
-            return false;
+            DiagnosticLogger.Warn($"COMException E_ACCESSDENIED (0x{ex.HResult:X8}) in capture session.");
+            return CaptureSessionOutcome.PrivacyBlocked;
         }
-        catch (COMException)
+        catch (COMException ex)
         {
-            return true;
+            DiagnosticLogger.Warn($"COMException in capture session (hr=0x{ex.HResult:X8}): {ex.Message}");
+            return CaptureSessionOutcome.Disconnected;
         }
-        catch
+        catch (Exception ex)
         {
-            ActiveError = "Microphone interrupted — click Refresh in Devices";
-            return false;
+            ActiveError = "Microphone interrupted — retrying...";
+            DiagnosticLogger.Error("Unexpected exception in capture session", ex);
+            return CaptureSessionOutcome.TransientError;
         }
         finally
         {
