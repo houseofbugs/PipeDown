@@ -72,6 +72,9 @@ public partial class MainWindow : Window
     private Forms.ToolStripMenuItem? _trayOpenItem;
     private Forms.ToolStripMenuItem? _trayMicMuteItem;
     private Forms.ToolStripMenuItem? _trayToggleItem;
+    private Forms.ToolStripMenuItem? _trayModeAnyVoiceItem;
+    private Forms.ToolStripMenuItem? _trayModeMyVoiceItem;
+    private Forms.ToolStripMenuItem? _trayMiniBarItem;
     private Forms.ToolStripMenuItem? _trayPresetPoliteItem;
     private Forms.ToolStripMenuItem? _trayPresetSelectiveItem;
     private Forms.ToolStripMenuItem? _trayPresetMuzzleItem;
@@ -101,8 +104,15 @@ public partial class MainWindow : Window
 
     private readonly List<Border> _vizBars = new(VisualizerBarCount);
     private readonly double[] _vizHeights = new double[VisualizerBarCount];
+    private readonly List<Border> _miniVizBars = new(9);
+    private readonly double[] _miniVizHeights = new double[9];
     private double _vizPhase;
     private double _vizSmoothedDrive;
+
+    private bool _isMiniBarMode;
+    private Rect _savedNormalBounds = Rect.Empty;
+    private bool _isMuteKeyHeld;
+    private int _micHealthPollTicks;
 
     // Zero-GC mutable brushes for silky 30 FPS color crossfades (pill, visualizer, and Clean Voice bar)
     private readonly SolidColorBrush _pillAccentBrush = new(AppleMuted);
@@ -223,6 +233,7 @@ public partial class MainWindow : Window
         _audioEngine.DeviceTopologyChanged += OnHardwareTopologyChanged;
         _audioEngine.EndpointWatcher.DefaultDeviceChanged += OnDefaultDeviceChanged;
         _hotkeyManager.HotkeyPressed += OnGlobalHotkeyPressed;
+        _hotkeyManager.HotkeyReleased += OnGlobalHotkeyReleased;
         ApplyConfiguredHotkeys();
 
         _bootSettleTimer.Start();
@@ -241,6 +252,10 @@ public partial class MainWindow : Window
         LiveStateDot.Fill = _pillAccentBrush;
         LiveStateBadgeBorder.Background = _pillBgBrush;
         LiveStateBadgeBorder.BorderBrush = _pillBorderBrush;
+        MiniStateText.Foreground = _pillAccentBrush;
+        MiniStateDot.Fill = _pillAccentBrush;
+        MiniStateBadgeBorder.Background = _pillBgBrush;
+        MiniStateBadgeBorder.BorderBrush = _pillBorderBrush;
         CalLiveStateText.Foreground = _pillAccentBrush;
         HomeOutputMeterFill.Background = _homeOutMeterBrush;
     }
@@ -263,6 +278,24 @@ public partial class MainWindow : Window
             };
             _vizBars.Add(bar);
             VisualizerPanel.Children.Add(bar);
+        }
+
+        MiniVisualizerPanel.Children.Clear();
+        _miniVizBars.Clear();
+        for (int i = 0; i < 9; i++)
+        {
+            _miniVizHeights[i] = 4.0;
+            var bar = new Border
+            {
+                Width = 3,
+                Height = 4,
+                CornerRadius = new CornerRadius(1.5),
+                Margin = new Thickness(2, 0, 2, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = _vizSharedBarBrush
+            };
+            _miniVizBars.Add(bar);
+            MiniVisualizerPanel.Children.Add(bar);
         }
     }
 
@@ -332,6 +365,20 @@ public partial class MainWindow : Window
             _vizHeights[i] = _vizHeights[i] * 0.72 + targetH * 0.28;
             _vizBars[i].Height = _vizHeights[i];
         }
+
+        if (_isMiniBarMode && _miniVizBars.Count > 0)
+        {
+            int miniCenter = (_miniVizBars.Count - 1) / 2;
+            for (int i = 0; i < _miniVizBars.Count; i++)
+            {
+                double dist = Math.Abs(i - miniCenter) / (double)miniCenter;
+                double envelope = Math.Max(0.24, 1.0 - dist * 0.72);
+                double wave = 0.65 + 0.35 * Math.Sin(_vizPhase + i * 0.85);
+                double targetH = Math.Clamp(3.5 + _vizSmoothedDrive * 23.0 * envelope * wave, 3.5, 26.0);
+                _miniVizHeights[i] = _miniVizHeights[i] * 0.72 + targetH * 0.28;
+                _miniVizBars[i].Height = _miniVizHeights[i];
+            }
+        }
     }
 
     private void LoadSavedConfiguration()
@@ -355,9 +402,24 @@ public partial class MainWindow : Window
         _targetEmbedding = AppStorage.LoadTargetEmbedding();
         _blockedEmbedding = AppStorage.LoadBlockedEmbedding();
 
+        // One-time migration: preserve strict My Voice mode for existing users who already enrolled;
+        // default new / unenrolled installs directly into zero-training Universal ("Any Voice") mode.
+        if (!_settings.HasInitializedVoiceMode)
+        {
+            _settings.UniversalVoiceMode = !_targetTseEnrollment.IsEnrolled;
+            _settings.HasInitializedVoiceMode = true;
+            AppStorage.SaveSettings(_settings);
+        }
+
         if (_settings.ActivePreset != IsolationPreset.Custom)
         {
             _settings.ApplyPreset(_settings.ActivePreset);
+        }
+
+        if (_settings.MicMuteBehavior == MicMuteShortcutBehavior.PushToTalk &&
+            GlobalHotkeyManager.TryParseCombo(_settings.HotkeyToggleMicMute, out _, out _, out _))
+        {
+            _audioEngine.MicMuted = true;
         }
 
         _audioEngine.GamingBufferMode = _settings.GamingBufferMode;
@@ -565,6 +627,8 @@ public partial class MainWindow : Window
 
     private void OpenSettingsView(string tab)
     {
+        if (_isMiniBarMode)
+            SetMiniBarMode(false);
         _recordingHotkeyTarget = null;
         _suppressUiEvents = true;
         SettingsGamingBufferCheck.IsChecked = _settings.GamingBufferMode;
@@ -631,20 +695,23 @@ public partial class MainWindow : Window
 
     private void RefreshProviderStatusText()
     {
-        bool ecoSleeping = _audioEngine.Processor.TseEngine.IsEcoSleeping;
+        bool ecoSleeping = _audioEngine.Processor.Telemetry.IsEcoSleeping;
         bool isFullMuzzleLock = _settings.ActivePreset == IsolationPreset.FullMuzzle || _settings.UseHardMaxMask;
         bool rnOn = _settings.AiRnNoiseEnabled && _audioEngine.Processor.RnNoise.IsNativeLoaded && _settings.AiRnNoiseStrength > 0.01f;
-        bool hybridOn = !isFullMuzzleLock && _settings.Hybrid48kStudioMode && _audioEngine.Processor.DeepFilterNet.IsNativeLoaded;
+        bool universalOn = _settings.UniversalVoiceMode;
+        bool hybridOn = !universalOn && !isFullMuzzleLock && _settings.Hybrid48kStudioMode && _audioEngine.Processor.DeepFilterNet.IsNativeLoaded;
 
-        string modeDesc = isFullMuzzleLock
-            ? (rnOn ? "INT8 VoxLock + RNNoise" : "INT8 VoxLock (Strict)")
-            : (hybridOn ? "INT8 + 48 kHz Hybrid" : "INT8 VoxLock");
+        string modeDesc = universalOn
+            ? (rnOn ? "48 kHz DeepFilterNet3 + RNNoise (Any Voice)" : "48 kHz DeepFilterNet3 (Any Voice)")
+            : (isFullMuzzleLock
+                ? (rnOn ? "INT8 VoxLock + RNNoise" : "INT8 VoxLock (Strict)")
+                : (hybridOn ? "INT8 + 48 kHz Hybrid" : "INT8 VoxLock"));
 
         LblProviderActiveStatus.Text = ecoSleeping
             ? $"Processor ({SimdDsp.SimdCapabilityLabel}) · Sleeping (Power Saver)"
             : $"Processor ({SimdDsp.SimdCapabilityLabel}) · {modeDesc}";
 
-        SettingsHybrid48kCheck.Opacity = isFullMuzzleLock ? 0.55 : 1.0;
+        SettingsHybrid48kCheck.Opacity = (isFullMuzzleLock || universalOn) ? 0.55 : 1.0;
     }
 
     private void SettingsGamingBufferCheck_Click(object sender, RoutedEventArgs e)
@@ -851,17 +918,58 @@ public partial class MainWindow : Window
             _settings.HotkeyPresetSelectiveHearing,
             _settings.HotkeyPresetPoliteNod,
             _settings.HotkeyToggleMicMute,
-            _settings.HotkeyToggleWhisperBoost);
+            _settings.HotkeyToggleWhisperBoost,
+            _settings.HotkeyToggleVoiceMode);
     }
 
     private void RefreshHotkeyButtonsUi()
     {
         StyleHotkeyButton(HkMicMuteBtn, _recordingHotkeyTarget == HotkeyAction.ToggleMicMute, _settings.HotkeyToggleMicMute);
+        StyleHotkeyButton(HkVoiceModeBtn, _recordingHotkeyTarget == HotkeyAction.ToggleVoiceMode, _settings.HotkeyToggleVoiceMode);
         StyleHotkeyButton(HkToggleBtn, _recordingHotkeyTarget == HotkeyAction.ToggleIsolation, _settings.HotkeyToggleIsolation);
         StyleHotkeyButton(HkWhisperBtn, _recordingHotkeyTarget == HotkeyAction.ToggleWhisperBoost, _settings.HotkeyToggleWhisperBoost);
         StyleHotkeyButton(HkPoliteBtn, _recordingHotkeyTarget == HotkeyAction.PresetPoliteNod, _settings.HotkeyPresetPoliteNod);
         StyleHotkeyButton(HkSelectiveBtn, _recordingHotkeyTarget == HotkeyAction.PresetSelectiveHearing, _settings.HotkeyPresetSelectiveHearing);
         StyleHotkeyButton(HkMuzzleBtn, _recordingHotkeyTarget == HotkeyAction.PresetFullMuzzle, _settings.HotkeyPresetFullMuzzle);
+
+        bool prev = _suppressUiEvents;
+        _suppressUiEvents = true;
+        MuteModeToggleRadio.IsChecked = _settings.MicMuteBehavior == MicMuteShortcutBehavior.ToggleMute;
+        MuteModeHoldMuteRadio.IsChecked = _settings.MicMuteBehavior == MicMuteShortcutBehavior.PushToMute;
+        MuteModeHoldTalkRadio.IsChecked = _settings.MicMuteBehavior == MicMuteShortcutBehavior.PushToTalk;
+        _suppressUiEvents = prev;
+
+        LblMuteBehaviorHint.Text = _settings.MicMuteBehavior switch
+        {
+            MicMuteShortcutBehavior.PushToMute => "Hold the shortcut to mute your mic while coughing or talking in the room; release to unmute.",
+            MicMuteShortcutBehavior.PushToTalk => "Mic stays muted until you hold the shortcut down to speak.",
+            _ => "Press once to mute, press again to unmute."
+        };
+    }
+
+    private void MuteBehaviorRadio_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents || sender is not System.Windows.Controls.RadioButton rb || rb.Tag is not string tagStr)
+            return;
+        if (Enum.TryParse<MicMuteShortcutBehavior>(tagStr, out var behavior))
+        {
+            _isMuteKeyHeld = false;
+            _settings.MicMuteBehavior = behavior;
+            if (behavior == MicMuteShortcutBehavior.PushToTalk &&
+                GlobalHotkeyManager.TryParseCombo(_settings.HotkeyToggleMicMute, out _, out _, out _))
+            {
+                _audioEngine.MicMuted = true;
+            }
+            else if (behavior == MicMuteShortcutBehavior.PushToMute)
+            {
+                _audioEngine.MicMuted = false;
+            }
+            SyncQuickMuteButtonVisual();
+            UpdateMasterPowerVisuals();
+            UpdateTrayVisualState();
+            RefreshHotkeyButtonsUi();
+            SaveSettingsOnly();
+        }
     }
 
     private static void StyleHotkeyButton(System.Windows.Controls.Button btn, bool isRecording, string? boundSpec)
@@ -943,6 +1051,7 @@ public partial class MainWindow : Window
         {
             if (string.Equals(_settings.HotkeyToggleIsolation, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyToggleIsolation = "";
             if (string.Equals(_settings.HotkeyToggleMicMute, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyToggleMicMute = "";
+            if (string.Equals(_settings.HotkeyToggleVoiceMode, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyToggleVoiceMode = "";
             if (string.Equals(_settings.HotkeyToggleWhisperBoost, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyToggleWhisperBoost = "";
             if (string.Equals(_settings.HotkeyPresetFullMuzzle, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyPresetFullMuzzle = "";
             if (string.Equals(_settings.HotkeyPresetSelectiveHearing, combo, StringComparison.OrdinalIgnoreCase)) _settings.HotkeyPresetSelectiveHearing = "";
@@ -962,6 +1071,7 @@ public partial class MainWindow : Window
         {
             case HotkeyAction.ToggleIsolation: _settings.HotkeyToggleIsolation = val; break;
             case HotkeyAction.ToggleMicMute: _settings.HotkeyToggleMicMute = val; break;
+            case HotkeyAction.ToggleVoiceMode: _settings.HotkeyToggleVoiceMode = val; break;
             case HotkeyAction.ToggleWhisperBoost: _settings.HotkeyToggleWhisperBoost = val; break;
             case HotkeyAction.PresetFullMuzzle: _settings.HotkeyPresetFullMuzzle = val; break;
             case HotkeyAction.PresetSelectiveHearing: _settings.HotkeyPresetSelectiveHearing = val; break;
@@ -979,11 +1089,34 @@ public partial class MainWindow : Window
             switch (action)
             {
                 case HotkeyAction.ToggleMicMute:
-                    ToggleQuickMicMute();
+                    if (_settings.MicMuteBehavior == MicMuteShortcutBehavior.PushToMute)
+                    {
+                        _isMuteKeyHeld = true;
+                        SetQuickMicMuteState(true);
+                        ShowHotkeyOsdIfEnabled("", "Mic Muted (Holding)", AppleRed);
+                    }
+                    else if (_settings.MicMuteBehavior == MicMuteShortcutBehavior.PushToTalk)
+                    {
+                        _isMuteKeyHeld = true;
+                        SetQuickMicMuteState(false);
+                        ShowHotkeyOsdIfEnabled("", "Talking (Push-to-Talk)", AppleGreen);
+                    }
+                    else
+                    {
+                        ToggleQuickMicMute();
+                        ShowHotkeyOsdIfEnabled(
+                            "",
+                            _audioEngine.MicMuted ? "Mic Muted" : "Mic Unmuted",
+                            _audioEngine.MicMuted ? AppleRed : AppleGreen);
+                    }
+                    break;
+
+                case HotkeyAction.ToggleVoiceMode:
+                    SetUniversalVoiceMode(!_settings.UniversalVoiceMode);
                     ShowHotkeyOsdIfEnabled(
                         "",
-                        _audioEngine.MicMuted ? "Mic Muted" : "Mic Unmuted",
-                        _audioEngine.MicMuted ? AppleRed : AppleGreen);
+                        _settings.UniversalVoiceMode ? "Mode: Any Voice (Shared PC)" : "Mode: My Voice (Voice Lock)",
+                        _settings.UniversalVoiceMode ? AppleBlue : AppleGreen);
                     break;
 
                 case HotkeyAction.ToggleIsolation:
@@ -1015,6 +1148,33 @@ public partial class MainWindow : Window
                     break;
             }
         });
+    }
+
+    private void OnGlobalHotkeyReleased(HotkeyAction action)
+    {
+        if (action != HotkeyAction.ToggleMicMute)
+            return;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_isMuteKeyHeld)
+                HandleMuteHotkeyUp();
+        });
+    }
+
+    private void HandleMuteHotkeyUp()
+    {
+        _isMuteKeyHeld = false;
+        if (_settings.MicMuteBehavior == MicMuteShortcutBehavior.PushToMute)
+        {
+            SetQuickMicMuteState(false);
+            ShowHotkeyOsdIfEnabled("", "Mic Unmuted", AppleGreen);
+        }
+        else if (_settings.MicMuteBehavior == MicMuteShortcutBehavior.PushToTalk)
+        {
+            SetQuickMicMuteState(true);
+            ShowHotkeyOsdIfEnabled("", "Mic Muted", AppleMuted);
+        }
     }
 
     private void ApplyPresetViaHotkey(IsolationPreset preset, string icon, string label, System.Windows.Media.Color accent)
@@ -1125,6 +1285,29 @@ public partial class MainWindow : Window
         _trayToggleItem = new Forms.ToolStripMenuItem("Pause / Resume Filtering") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
         _trayToggleItem.Click += (_, _) => Dispatcher.Invoke(ToggleMasterFilter);
 
+        _trayModeAnyVoiceItem = new Forms.ToolStripMenuItem("Voice Mode: Any Voice (Shared PC)") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 3, 8, 3) };
+        _trayModeAnyVoiceItem.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            SetUniversalVoiceMode(true);
+            ShowHotkeyOsdIfEnabled("", "Mode: Any Voice (Shared PC)", AppleBlue);
+        });
+
+        _trayModeMyVoiceItem = new Forms.ToolStripMenuItem("Voice Mode: My Voice (Voice Lock)") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 3, 8, 3) };
+        _trayModeMyVoiceItem.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            SetUniversalVoiceMode(false);
+            ShowHotkeyOsdIfEnabled("", "Mode: My Voice (Voice Lock)", AppleGreen);
+        });
+
+        _trayMiniBarItem = new Forms.ToolStripMenuItem("Mini Bar Mode (Always on Top)") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 4, 8, 4) };
+        _trayMiniBarItem.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            Show();
+            WindowState = WindowState.Normal;
+            _uiTimer.Start();
+            SetMiniBarMode(!_isMiniBarMode);
+        });
+
         _trayPresetPoliteItem = new Forms.ToolStripMenuItem("Mode: Polite Nod") { ForeColor = System.Drawing.Color.White, Padding = new Forms.Padding(6, 3, 8, 3) };
         _trayPresetPoliteItem.Click += (_, _) => Dispatcher.Invoke(() => ApplyPresetViaHotkey(IsolationPreset.PoliteNod, "", "Mode: Polite Nod", AppleGreen));
 
@@ -1188,8 +1371,12 @@ public partial class MainWindow : Window
         menu.Opening += (_, _) => Dispatcher.Invoke(PopulateTrayMenuDynamicState);
 
         menu.Items.Add(_trayOpenItem);
+        menu.Items.Add(_trayMiniBarItem);
         menu.Items.Add(_trayMicMuteItem);
         menu.Items.Add(_trayToggleItem);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add(_trayModeAnyVoiceItem);
+        menu.Items.Add(_trayModeMyVoiceItem);
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(_trayPresetPoliteItem);
         menu.Items.Add(_trayPresetSelectiveItem);
@@ -1257,6 +1444,12 @@ public partial class MainWindow : Window
                 ? "Pause Filtering (Use Normal Mic)"
                 : "Turn On Filtering";
         }
+        if (_trayModeAnyVoiceItem != null)
+            _trayModeAnyVoiceItem.Checked = _settings.UniversalVoiceMode;
+        if (_trayModeMyVoiceItem != null)
+            _trayModeMyVoiceItem.Checked = !_settings.UniversalVoiceMode;
+        if (_trayMiniBarItem != null)
+            _trayMiniBarItem.Checked = _isMiniBarMode;
         if (_trayPresetPoliteItem != null)
             _trayPresetPoliteItem.Checked = _settings.FilterEnabled && _settings.ActivePreset == IsolationPreset.PoliteNod;
         if (_trayPresetSelectiveItem != null)
@@ -1432,7 +1625,19 @@ public partial class MainWindow : Window
 
             SliderTargetSens.Value = Math.Round(_settings.TargetVoiceSensitivity * 100f);
             SliderBlockedThresh.Value = Math.Round(_settings.BlockedVoiceThreshold * 100f);
+            SliderDistanceGate.Value = Math.Round(_settings.CloseMicDistanceGate * 100f);
+            ValDistanceGateText.Text = $"{_settings.CloseMicDistanceGate * 100f:F0}%";
             BlockedVoiceEnableCheck.IsChecked = _settings.BlockedVoiceEnabled;
+
+            ModeAnyVoiceRadio.IsChecked = _settings.UniversalVoiceMode;
+            ModeMyVoiceRadio.IsChecked = !_settings.UniversalVoiceMode;
+            HomeAnyVoiceSection.Visibility = _settings.UniversalVoiceMode ? Visibility.Visible : Visibility.Collapsed;
+            HomeMyVoiceSection.Visibility = _settings.UniversalVoiceMode ? Visibility.Collapsed : Visibility.Visible;
+            HomeMiddleCardHeader.Text = _settings.UniversalVoiceMode ? "SHARED PC SOUND" : "VOICES";
+            HomeMiddleCardLinkBtn.Content = _settings.UniversalVoiceMode ? "Sound & EQ" : "Fine-Tune";
+            TargetPickupCalibrationPanel.Opacity = _settings.UniversalVoiceMode ? 0.48 : 1.0;
+            DistanceGateCalibrationPanel.Opacity = _settings.UniversalVoiceMode ? 1.0 : 0.48;
+            MiniModeBtn.Content = _settings.UniversalVoiceMode ? "Any Voice" : "My Voice";
 
             StudioToneCheck.IsChecked = _settings.StudioTonePolish;
             CloseToTrayCheck.IsChecked = _settings.MinimizeToTrayOnClose;
@@ -1570,10 +1775,21 @@ public partial class MainWindow : Window
             DisableSelfMonitoringSafe();
         }
 
+        // Fail-safe watchdog: never leave Push-to-Mute / Push-to-Talk stuck if key-up happened during UAC or elevation
+        if (_isMuteKeyHeld && !_hotkeyManager.VerifyHeldActionStillDown(HotkeyAction.ToggleMicMute))
+        {
+            HandleMuteHotkeyUp();
+        }
+
         if (WindowState == WindowState.Minimized || !IsVisible)
             return;
 
         MicPrivacyBanner.Visibility = _audioEngine.IsMicPrivacyBlocked ? Visibility.Visible : Visibility.Collapsed;
+
+        // Poll Windows physical + virtual mic volume/mute health every ~2.5s
+        if (_micHealthPollTicks == 0)
+            PollWindowsMicHealth();
+        _micHealthPollTicks = (_micHealthPollTicks + 1) % 75;
 
         var tel = _audioEngine.Processor.Telemetry;
         if (SettingsView.Visibility == Visibility.Visible && PaneSystem.Visibility == Visibility.Visible)
@@ -1687,7 +1903,12 @@ public partial class MainWindow : Window
                 InputDbText.Text = $"{_smoothInDb:F0} dB";
                 OutputDbText.Text = (_audioEngine.MicMuted || _smoothOutDb <= -64.0) ? "Silent" : $"{_smoothOutDb:F0} dB";
 
-                if (!tel.IsNeuralTseActive)
+                if (tel.IsUniversalModeActive && _settings.FilterEnabled)
+                {
+                    string sign = tel.AgcGainDb >= 0 ? "+" : "";
+                    AiAgcBadgeText.Text = $"Any Voice 48 kHz Active · Auto Volume {sign}{tel.AgcGainDb:F1} dB";
+                }
+                else if (!tel.IsNeuralTseActive)
                 {
                     AiAgcBadgeText.Text = _targetTseEnrollment.IsEnrolled ? "Filtering Paused" : "Record My Voice First";
                 }
@@ -1750,7 +1971,7 @@ public partial class MainWindow : Window
         {
             desiredCaption = "Filtering Off";
         }
-        else if (!_targetTseEnrollment.IsEnrolled)
+        else if (!_settings.UniversalVoiceMode && !_targetTseEnrollment.IsEnrolled)
         {
             desiredCaption = "Setup Needed";
         }
@@ -1761,6 +1982,10 @@ public partial class MainWindow : Window
         else if (_settings.WhisperBoostEnabled)
         {
             desiredCaption = "Whisper Boost On";
+        }
+        else if (_settings.UniversalVoiceMode)
+        {
+            desiredCaption = "Any Voice · On";
         }
         else
         {
@@ -1792,7 +2017,7 @@ public partial class MainWindow : Window
                 System.Windows.Media.Color.FromArgb(34, 142, 142, 147),
                 System.Windows.Media.Color.FromArgb(72, 142, 142, 147));
         }
-        else if (!_targetTseEnrollment.IsEnrolled)
+        else if (!_settings.UniversalVoiceMode && !_targetTseEnrollment.IsEnrolled)
         {
             SetLiveBadgeTarget("Record Voice to Start", AppleAmber,
                 System.Windows.Media.Color.FromArgb(36, 255, 159, 10),
@@ -1813,7 +2038,7 @@ public partial class MainWindow : Window
                         System.Windows.Media.Color.FromArgb(72, 10, 132, 255));
                     break;
                 case LiveSpeakerStatus.TargetSpeaking:
-                    SetLiveBadgeTarget("My Voice", AppleGreen,
+                    SetLiveBadgeTarget(_settings.UniversalVoiceMode ? "Voice Active" : "My Voice", AppleGreen,
                         System.Windows.Media.Color.FromArgb(36, 48, 209, 88),
                         System.Windows.Media.Color.FromArgb(72, 48, 209, 88));
                     break;
@@ -2026,7 +2251,7 @@ public partial class MainWindow : Window
 
     private LiveSpeakerStatus UpdateStabilizedSpeakerStatus(in RealtimeTelemetry tel)
     {
-        if (_audioEngine.MicMuted || !_settings.FilterEnabled || !_targetTseEnrollment.IsEnrolled || _audioEngine.IsMicDisconnectedWaiting)
+        if (_audioEngine.MicMuted || !_settings.FilterEnabled || (!_settings.UniversalVoiceMode && !_targetTseEnrollment.IsEnrolled) || _audioEngine.IsMicDisconnectedWaiting)
         {
             _onsetTargetTicks = 0;
             _onsetBothTicks = 0;
@@ -2226,6 +2451,7 @@ public partial class MainWindow : Window
                 _pillTextOpacity = 0.30;
                 _displayedPillText = _targetPillText;
                 LiveStateText.Text = _displayedPillText;
+                MiniStateText.Text = _displayedPillText;
                 CalLiveStateText.Text = _displayedPillText;
             }
             LiveStateText.Opacity = _pillTextOpacity;
@@ -2300,8 +2526,8 @@ public partial class MainWindow : Window
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null)
         {
-            chrome.ResizeBorderThickness = isMax ? new Thickness(0) : new Thickness(6);
-            chrome.CaptionHeight = isMax ? 54 : 48;
+            chrome.ResizeBorderThickness = _isMiniBarMode ? new Thickness(0) : (isMax ? new Thickness(0) : new Thickness(6));
+            chrome.CaptionHeight = _isMiniBarMode ? 62 : (isMax ? 54 : 48);
             chrome.CornerRadius = isMax ? new CornerRadius(0) : new CornerRadius(14);
         }
     }
@@ -2414,6 +2640,161 @@ public partial class MainWindow : Window
         _audioEngine.Processor.UpdateSettings(_settings);
         UpdateMasterPowerVisuals();
         UpdateTrayVisualState();
+        SaveSettingsOnly();
+    }
+
+    private void VoiceModeRadio_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        SetUniversalVoiceMode(ModeAnyVoiceRadio.IsChecked == true);
+    }
+
+    private void MiniModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetUniversalVoiceMode(!_settings.UniversalVoiceMode);
+    }
+
+    private void HomeMiddleCardLinkBtn_Click(object sender, RoutedEventArgs e)
+    {
+        OpenSettingsView(_settings.UniversalVoiceMode ? "dsp" : "calibration");
+    }
+
+    private void SetUniversalVoiceMode(bool universal)
+    {
+        _settings.UniversalVoiceMode = universal;
+        _settings.HasInitializedVoiceMode = true;
+        _audioEngine.Processor.UpdateSettings(_settings);
+        SyncUiFromSettings();
+        RefreshEnrollmentSummaries();
+        SaveSettingsOnly();
+    }
+
+    private void ToggleMiniBarBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetMiniBarMode(!_isMiniBarMode);
+    }
+
+    private void SetMiniBarMode(bool enable)
+    {
+        if (_isMiniBarMode == enable)
+            return;
+
+        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+        if (enable)
+        {
+            if (WindowState == WindowState.Maximized)
+                WindowState = WindowState.Normal;
+
+            _savedNormalBounds = new Rect(Left, Top, Width, Height);
+            _isMiniBarMode = true;
+            FullAppShellGrid.Visibility = Visibility.Collapsed;
+            MiniBarShell.Visibility = Visibility.Visible;
+            ResizeMode = ResizeMode.NoResize;
+            MinWidth = 380;
+            MaxWidth = 540;
+            MinHeight = 62;
+            MaxHeight = 62;
+            Width = 448;
+            Height = 62;
+            Topmost = true;
+            if (chrome != null)
+            {
+                chrome.ResizeBorderThickness = new Thickness(0);
+                chrome.CaptionHeight = 62;
+            }
+            SyncQuickMuteButtonVisual();
+            SyncWhisperButtonVisual();
+            UpdateTrayVisualState();
+        }
+        else
+        {
+            _isMiniBarMode = false;
+            Topmost = false;
+            MiniBarShell.Visibility = Visibility.Collapsed;
+            FullAppShellGrid.Visibility = Visibility.Visible;
+            ResizeMode = ResizeMode.CanResize;
+            MinWidth = 480;
+            MaxWidth = 620;
+            MinHeight = 640;
+            MaxHeight = 850;
+            if (chrome != null)
+            {
+                chrome.ResizeBorderThickness = new Thickness(6);
+                chrome.CaptionHeight = 48;
+            }
+            if (!_savedNormalBounds.IsEmpty)
+            {
+                Rect work = SystemParameters.WorkArea;
+                Width = Math.Clamp(_savedNormalBounds.Width, MinWidth, Math.Min(MaxWidth, work.Width));
+                Height = Math.Clamp(_savedNormalBounds.Height, MinHeight, Math.Min(MaxHeight, work.Height));
+                Left = Math.Clamp(_savedNormalBounds.Left, work.Left, Math.Max(work.Left, work.Right - Width));
+                Top = Math.Clamp(_savedNormalBounds.Top, work.Top, Math.Max(work.Top, work.Bottom - Height));
+            }
+            UpdateTrayVisualState();
+        }
+    }
+
+    private void PollWindowsMicHealth()
+    {
+        try
+        {
+            string? physId = _audioEngine.ActiveInputDeviceId ?? _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId;
+            string? virtCapId = AudioDeviceManager.FindVirtualCableCaptureEndpoint(_captureDevices)?.Id;
+            var health = AudioDeviceManager.GetMicEndpointHealth(physId, virtCapId);
+
+            if (!health.IsAvailable)
+            {
+                WinMicHealthBanner.Visibility = Visibility.Collapsed;
+                MicHealthStatusText.Text = "Connect a microphone to check Windows input level.";
+                MicHealthStatusText.Foreground = BrushMuted;
+                FixMicHealthBtn.IsEnabled = false;
+                return;
+            }
+
+            if (health.NeedsAttention)
+            {
+                string issue;
+                if (health.PhysicalMuted)
+                    issue = "Your real microphone is muted in Windows Sound";
+                else if (health.VirtualMicMuted)
+                    issue = "PipeDown Microphone is muted in Windows Sound";
+                else if (health.PhysicalVolumeScalar < 0.45f)
+                    issue = $"Windows mic volume is very low ({health.PhysicalVolumeScalar * 100:F0}%)";
+                else
+                    issue = $"PipeDown Microphone volume is low ({health.VirtualMicVolumeScalar * 100:F0}%)";
+
+                WinMicHealthBannerText.Text = issue;
+                WinMicHealthBanner.Visibility = Visibility.Visible;
+                MicHealthStatusText.Text = $"{issue} — click to fix automatically.";
+                MicHealthStatusText.Foreground = BrushAmber;
+                FixMicHealthBtn.IsEnabled = true;
+            }
+            else
+            {
+                WinMicHealthBanner.Visibility = Visibility.Collapsed;
+                MicHealthStatusText.Text = $"Healthy · Mic {health.PhysicalVolumeScalar * 100:F0}% · Unmuted";
+                MicHealthStatusText.Foreground = BrushGreen;
+                FixMicHealthBtn.IsEnabled = false;
+            }
+        }
+        catch { }
+    }
+
+    private void FixWindowsMicHealthBtn_Click(object sender, RoutedEventArgs e)
+    {
+        string? physId = _audioEngine.ActiveInputDeviceId ?? _settings.PreferredInputDeviceId ?? _settings.LastRealMicDeviceId;
+        string? virtCapId = AudioDeviceManager.FindVirtualCableCaptureEndpoint(_captureDevices)?.Id;
+        bool fixedAny = AudioDeviceManager.RepairMicVolumeAndMute(physId, virtCapId);
+        DiagnosticLogger.Info($"FixWindowsMicHealth clicked (repaired={fixedAny}).");
+        PollWindowsMicHealth();
+    }
+
+    private void DistanceGateSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressUiEvents || !IsLoaded) return;
+        _settings.CloseMicDistanceGate = (float)(SliderDistanceGate.Value / 100.0);
+        ValDistanceGateText.Text = $"{SliderDistanceGate.Value:F0}%";
+        _audioEngine.Processor.UpdateSettings(_settings);
         SaveSettingsOnly();
     }
 
@@ -2590,6 +2971,11 @@ public partial class MainWindow : Window
         ToneCrispRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.CrispCallouts;
         ToneSmoothRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.SmoothDeep;
 
+        HomeToneNaturalRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.Natural;
+        HomeToneWarmRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.WarmPodcast;
+        HomeToneCrispRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.CrispCallouts;
+        HomeToneSmoothRadio.IsChecked = _settings.TonePreset == VoiceTonePreset.SmoothDeep;
+
         SliderEqWarmth.Value = Math.Round(_settings.EqWarmthDb, 1);
         SliderEqMud.Value = Math.Round(_settings.EqBodyMudDb, 1);
         SliderEqClarity.Value = Math.Round(_settings.EqClarityDb, 1);
@@ -2609,7 +2995,7 @@ public partial class MainWindow : Window
         ValEqAirText.Text = FormatSignedDb(SliderEqAir.Value);
         ValEqDeEssText.Text = $"{SliderEqDeEss.Value:F0}%";
 
-        CustomEqSummaryText.Text = _settings.TonePreset switch
+        string toneSummary = _settings.TonePreset switch
         {
             VoiceTonePreset.Natural => "·  Natural",
             VoiceTonePreset.WarmPodcast => "·  Warm Podcast",
@@ -2617,7 +3003,10 @@ public partial class MainWindow : Window
             VoiceTonePreset.SmoothDeep => "·  Smooth & Deep",
             _ => "·  Custom"
         };
+        CustomEqSummaryText.Text = toneSummary;
+        HomeToneBadgeText.Text = toneSummary;
         CustomEqSummaryText.Foreground = _settings.TonePreset == VoiceTonePreset.Custom ? BrushBlue : BrushMuted;
+        HomeToneBadgeText.Foreground = _settings.TonePreset == VoiceTonePreset.Custom ? BrushBlue : BrushMuted;
         UpdateResetEqButtonVisibility();
     }
 
@@ -2683,6 +3072,8 @@ public partial class MainWindow : Window
 
     private void ShowDarkDialog(string title, string body, string primaryText, Action? onPrimary = null, string? secondaryText = null)
     {
+        if (_isMiniBarMode)
+            SetMiniBarMode(false);
         DarkDialogTitle.Text = title;
         DarkDialogBody.Text = body;
         DarkDialogPrimaryBtn.Content = primaryText;
@@ -2828,8 +3219,13 @@ public partial class MainWindow : Window
             {
                 _targetTseEnrollment = updatedTse;
                 _targetEmbedding = updatedEmb;
+                _settings.UniversalVoiceMode = false;
+                _settings.HasInitializedVoiceMode = true;
+                _audioEngine.Processor.UpdateSettings(_settings);
                 AppStorage.SaveTargetTseEnrollment(_targetTseEnrollment);
                 AppStorage.SaveTargetEmbedding(_targetEmbedding);
+                SyncUiFromSettings();
+                SaveSettingsOnly();
 
                 if (inWizard)
                 {
@@ -2920,6 +3316,8 @@ public partial class MainWindow : Window
 
     private void OpenOnboardingWizard(int startStep)
     {
+        if (_isMiniBarMode)
+            SetMiniBarMode(false);
         WizTargetPromptText.Text = TargetReadAloudPrompts[_targetPromptIndex % TargetReadAloudPrompts.Length];
         WizBlockedPromptText.Text = BlockedReadAloudPrompts[_blockedPromptIndex % BlockedReadAloudPrompts.Length];
 
@@ -2966,6 +3364,11 @@ public partial class MainWindow : Window
         AboutHeaderBtn.Visibility = Visibility.Visible;
         SettingsBtn.Visibility = Visibility.Visible;
         HomeView.Visibility = Visibility.Visible;
+
+        if (_settings.AutoCheckUpdates && _pendingUpdate == null && !_isCheckingUpdates)
+        {
+            _ = CheckForUpdatesOnStartupAsync();
+        }
     }
 
     private void ShowWizardStep(int step)
@@ -3107,6 +3510,12 @@ public partial class MainWindow : Window
         WizBlockedPromptText.Text = BlockedReadAloudPrompts[_blockedPromptIndex];
     }
 
+    private void WizUseAnyVoiceModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetUniversalVoiceMode(true);
+        ShowWizardStep(4);
+    }
+
     private void WizRecordTargetBtn_Click(object sender, RoutedEventArgs e)
     {
         if (!EnsureMicReadyForRecording()) return;
@@ -3205,6 +3614,8 @@ public partial class MainWindow : Window
 
     private void OpenTestSheetBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isMiniBarMode)
+            SetMiniBarMode(false);
         TestVoiceSheet.Visibility = Visibility.Visible;
     }
 
@@ -3221,7 +3632,12 @@ public partial class MainWindow : Window
 
     private void ToggleQuickMicMute()
     {
-        _audioEngine.MicMuted = !_audioEngine.MicMuted;
+        SetQuickMicMuteState(!_audioEngine.MicMuted);
+    }
+
+    private void SetQuickMicMuteState(bool muted)
+    {
+        _audioEngine.MicMuted = muted;
         SyncQuickMuteButtonVisual();
         UpdateMasterPowerVisuals();
         UpdateTrayVisualState();
@@ -3235,6 +3651,10 @@ public partial class MainWindow : Window
             QuickMuteBtn.Background = BadgeBgRed;
             QuickMuteBtn.Foreground = BrushRed;
             QuickMuteBtn.BorderBrush = BadgeBorderRed;
+            MiniMuteBtn.Content = "Muted";
+            MiniMuteBtn.Background = BadgeBgRed;
+            MiniMuteBtn.Foreground = BrushRed;
+            MiniMuteBtn.BorderBrush = BadgeBorderRed;
         }
         else
         {
@@ -3242,6 +3662,10 @@ public partial class MainWindow : Window
             QuickMuteBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
             QuickMuteBtn.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 245, 247));
             QuickMuteBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
+            MiniMuteBtn.Content = "Mute";
+            MiniMuteBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
+            MiniMuteBtn.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 245, 247));
+            MiniMuteBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
         }
     }
 
@@ -3272,12 +3696,18 @@ public partial class MainWindow : Window
             WhisperToggleBtn.Background = BadgeBgBlue;
             WhisperToggleBtn.Foreground = BrushBlue;
             WhisperToggleBtn.BorderBrush = BadgeBorderBlue;
+            MiniWhisperBtn.Background = BadgeBgBlue;
+            MiniWhisperBtn.Foreground = BrushBlue;
+            MiniWhisperBtn.BorderBrush = BadgeBorderBlue;
         }
         else
         {
             WhisperToggleBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
             WhisperToggleBtn.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 245, 247));
             WhisperToggleBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
+            MiniWhisperBtn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 44, 46));
+            MiniWhisperBtn.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 245, 247));
+            MiniWhisperBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255));
         }
     }
 
@@ -3373,6 +3803,8 @@ public partial class MainWindow : Window
 
     private void OpenCableModalAndRefreshStatus()
     {
+        if (_isMiniBarMode)
+            SetMiniBarMode(false);
         bool hasCable = _renderDevices.Any(d => d.IsVirtualCable);
         bool clearlyNamed = AudioDeviceManager.AreVbCableEndpointsNamedClearly();
         VbInstallBox.BorderBrush = new SolidColorBrush(hasCable

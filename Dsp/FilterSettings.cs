@@ -31,9 +31,19 @@ public enum VoiceTonePreset
     Custom = 4
 }
 
+public enum MicMuteShortcutBehavior
+{
+    ToggleMute = 0, // Press once to mute, press again to unmute (default)
+    PushToMute = 1, // Hold key to mute while coughing / talking in room; release to unmute
+    PushToTalk = 2  // Muted until key is held down to talk
+}
+
 public sealed class FilterSettings
 {
     public bool FilterEnabled { get; set; } = true;
+    public bool UniversalVoiceMode { get; set; } = true;
+    public bool HasInitializedVoiceMode { get; set; } = false;
+    public float CloseMicDistanceGate { get; set; } = 0.55f;
     public IsolationPreset ActivePreset { get; set; } = IsolationPreset.SelectiveHearing;
     public MicrophoneType MicType { get; set; } = MicrophoneType.Headset;
     public InferenceDeviceMode DeviceMode { get; set; } = InferenceDeviceMode.Cpu;
@@ -98,6 +108,8 @@ public sealed class FilterSettings
     // --- Global Pass-Through Hotkeys & Bottom Gaming HUD ---
     public string HotkeyToggleIsolation { get; set; } = "";
     public string HotkeyToggleMicMute { get; set; } = "";
+    public MicMuteShortcutBehavior MicMuteBehavior { get; set; } = MicMuteShortcutBehavior.ToggleMute;
+    public string HotkeyToggleVoiceMode { get; set; } = "";
     public string HotkeyToggleWhisperBoost { get; set; } = "";
     public string HotkeyPresetFullMuzzle { get; set; } = "";
     public string HotkeyPresetSelectiveHearing { get; set; } = "";
@@ -122,6 +134,7 @@ public sealed class FilterSettings
         {
             case IsolationPreset.FullMuzzle:
                 NeuralVoiceIsolation = 1.00f;
+                CloseMicDistanceGate = 0.85f;
                 AiRnNoiseEnabled = true;
                 AiRnNoiseStrength = 0.88f;
                 UseHardMaxMask = true;
@@ -132,6 +145,7 @@ public sealed class FilterSettings
 
             case IsolationPreset.SelectiveHearing:
                 NeuralVoiceIsolation = 0.88f;
+                CloseMicDistanceGate = 0.55f;
                 AiRnNoiseEnabled = false;
                 AiRnNoiseStrength = 0.0f;
                 UseHardMaxMask = false;
@@ -142,6 +156,7 @@ public sealed class FilterSettings
 
             case IsolationPreset.PoliteNod:
                 NeuralVoiceIsolation = 0.68f;
+                CloseMicDistanceGate = 0.25f;
                 AiRnNoiseEnabled = false;
                 AiRnNoiseStrength = 0.0f;
                 UseHardMaxMask = false;

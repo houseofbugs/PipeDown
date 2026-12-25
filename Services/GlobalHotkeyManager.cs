@@ -11,7 +11,8 @@ public enum HotkeyAction
     PresetSelectiveHearing = 3,
     PresetPoliteNod = 4,
     ToggleMicMute = 5,
-    ToggleWhisperBoost = 6
+    ToggleWhisperBoost = 6,
+    ToggleVoiceMode = 7
 }
 
 /// <summary>
@@ -108,15 +109,17 @@ public sealed class GlobalHotkeyManager : IDisposable
     private IntPtr _rawBufferPtr;
     private const uint RawBufferCapacity = 128;
 
-    private readonly List<HotkeyBinding> _bindings = new(6);
+    private readonly List<HotkeyBinding> _bindings = new(7);
     private readonly bool[] _vkDown = new bool[256];
     private readonly long[] _lastMakeTick = new long[256];
+    private readonly uint[] _heldActionVk = new uint[16];
     private bool _disposed;
 
     public bool IsRawInputRegistered { get; private set; }
     public int ActiveBindingCount => _bindings.Count;
 
     public event Action<HotkeyAction>? HotkeyPressed;
+    public event Action<HotkeyAction>? HotkeyReleased;
 
     public void ApplyBindings(
         string? toggleIso,
@@ -124,13 +127,16 @@ public sealed class GlobalHotkeyManager : IDisposable
         string? presetSelectiveHearing,
         string? presetPoliteNod,
         string? toggleMicMute = null,
-        string? toggleWhisperBoost = null)
+        string? toggleWhisperBoost = null,
+        string? toggleVoiceMode = null)
     {
         if (_disposed) return;
 
         _bindings.Clear();
+        Array.Clear(_heldActionVk, 0, _heldActionVk.Length);
         TryAddBinding(HotkeyAction.ToggleIsolation, toggleIso);
         TryAddBinding(HotkeyAction.ToggleMicMute, toggleMicMute);
+        TryAddBinding(HotkeyAction.ToggleVoiceMode, toggleVoiceMode);
         TryAddBinding(HotkeyAction.ToggleWhisperBoost, toggleWhisperBoost);
         TryAddBinding(HotkeyAction.PresetFullMuzzle, presetFullMuzzle);
         TryAddBinding(HotkeyAction.PresetSelectiveHearing, presetSelectiveHearing);
@@ -205,6 +211,7 @@ public sealed class GlobalHotkeyManager : IDisposable
 
         IsRawInputRegistered = false;
         Array.Clear(_vkDown, 0, _vkDown.Length);
+        Array.Clear(_heldActionVk, 0, _heldActionVk.Length);
     }
 
     private void TryAddBinding(HotkeyAction action, string? comboSpec)
@@ -268,6 +275,26 @@ public sealed class GlobalHotkeyManager : IDisposable
         ProcessKeyTransitionCore(vk, isBreak, mods, now);
     }
 
+    public bool VerifyHeldActionStillDown(HotkeyAction action)
+    {
+        int idx = (int)action;
+        if (idx <= 0 || idx >= _heldActionVk.Length)
+            return false;
+
+        uint vk = _heldActionVk[idx];
+        if (vk == 0)
+            return false;
+
+        bool down = (GetAsyncKeyState((int)vk) & 0x8000) != 0;
+        if (!down)
+        {
+            _heldActionVk[idx] = 0;
+            if (vk < _vkDown.Length)
+                _vkDown[vk] = false;
+        }
+        return down;
+    }
+
     private void ProcessKeyTransitionCore(uint vk, bool isBreak, uint currentMods, long now)
     {
         if (vk == 0 || vk >= 256)
@@ -276,10 +303,18 @@ public sealed class GlobalHotkeyManager : IDisposable
         if (isBreak)
         {
             _vkDown[vk] = false;
+            for (int a = 1; a < _heldActionVk.Length; a++)
+            {
+                if (_heldActionVk[a] == vk)
+                {
+                    _heldActionVk[a] = 0;
+                    HotkeyReleased?.Invoke((HotkeyAction)a);
+                }
+            }
             return;
         }
 
-        bool wasAlreadyDown = _vkDown[vk] && (now - _lastMakeTick[vk] <= 1500);
+        bool wasAlreadyDown = _vkDown[vk];
         _vkDown[vk] = true;
         _lastMakeTick[vk] = now;
 
@@ -294,6 +329,9 @@ public sealed class GlobalHotkeyManager : IDisposable
             var b = _bindings[i];
             if (b.Vk == vk && b.Mods == currentMods)
             {
+                int idx = (int)b.Action;
+                if (idx > 0 && idx < _heldActionVk.Length)
+                    _heldActionVk[idx] = vk;
                 HotkeyPressed?.Invoke(b.Action);
                 break;
             }

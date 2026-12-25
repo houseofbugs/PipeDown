@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.3.0 — Universal "Any Voice" Mode (Zero Training), Mini Bar, Push-to-Mute/Talk, Mic Health Auto-Fix, Dark README & Deep QA
+
+- **Universal `"Any Voice · Shared PC"` Mode (Zero Training Required):**
+  - Added a 2-way Home switcher between **`Any Voice · Shared PC`** (default on fresh installs — full 48 kHz `DeepFilterNet3` AI noise suppression + `3 ms` click shaver + adaptive **Smart Close-Mic Distance Gate** that fades out quieter distant room chatter/TV) and **`My Voice · Voice Lock`** (existing 6–15s voiceprint isolation). Existing `v1.2.x` users with a recorded voice are migrated automatically to keep `My Voice` active.
+  - Added an adaptive middle Home card displaying instant 1-click **Voice Tone** pills (`Natural`, `Warm`, `Crisp`, `Deep`) in `Any Voice` mode while keeping optional **Blocked Voice** (`-∞ dB`) active in both modes.
+  - Updated **Onboarding Step 3** (`Who Uses This PC?`) to offer **`Use Any Voice Mode (Shared PC)`** right alongside strict voiceprint recording.
+  - Added dynamic `DeepFilterNet3` attenuation & post-filter tuning (`Polite Nod`, `Selective Hearing`, `Full Muzzle`) plus a dedicated **`Close-Mic Distance Gate`** slider in **Settings → Fine-Tune**.
+- **Always-On-Top `"Mini Bar"` Mode:**
+  - Added a compact `62px`-tall always-on-top bar (title bar toggle + System Tray) featuring a live status pill, 9-bar visualizer, **`Any Voice` / `My Voice`** toggle, **`Mute`**, and **`Whisper`** buttons for second-monitor use.
+- **Hold-to-Mute / Hold-to-Talk & Mode Switch Hotkey (`Services/GlobalHotkeyManager.cs`):**
+  - Added **`Toggle Mute`**, **`Hold to Mute`**, and **`Hold to Talk`** behaviors in **Settings → Shortcuts** with Raw Input `HotkeyReleased` handling (even if modifiers release first) and a stuck-key watchdog.
+  - Added a **`Switch Any Voice ↔ My Voice`** global shortcut and matching System Tray menu entries.
+- **Windows Mic Volume & Mute Health Check (`Audio/AudioDeviceManager.cs`, `Audio/WasapiInterop.cs`):**
+  - Monitors both your physical mic and `PipeDown Microphone` via `IAudioEndpointVolume`, alerting on muted or low-volume endpoints (`< 45%`) with a 1-click **`Unmute & Fix`** banner on Home and inside **Settings → Devices**.
+- **Deep QA Bug Fixes & 17-Check Automated Verification Suite (`App.xaml.cs`):**
+  - Fixed a `20 ms` (`960`-sample, 2-frame analysis+synthesis) dry/wet comb-filter alignment bug in `RnNoiseAiFilter` (verified down to `1` sample lag in automated QA).
+  - Fixed a bug where `Blocked Voice` could be masked by bypass `presenceRatio = 1.0` in unenrolled / Universal mode.
+  - Added `NaN` / `±Infinity` sanitization & subnormal flushing across `SimdDsp.BiquadState` and `VoiceIsolationProcessor`.
+  - Added 10s `0% CPU` Eco-Sleep in `Any Voice` mode with instant pre-roll wake, and triggered startup update checks after completing first-run onboarding.
+  - Expanded `PipeDown.exe --check` to **17 automated checks** verifying Universal Mode, Close-Mic Distance Gate, unenrolled Blocked Voice `-∞ dB` clamping, Universal Eco-Sleep, `RNNoise` 0-sample dry/wet alignment + NaN immunity, `HotkeyReleased` hold lifecycle, and `GetMicEndpointHealth` interop safety.
+- **App-Themed Dark Graphite `README.md`:**
+  - Redesigned `README.md` with custom dark-graphite vector artwork (`Assets/readme_hero.svg`, `Assets/readme_pipeline.svg`) matching PipeDown's macOS Sequoia dark UI.
+
 ## v1.2.4 — Atomic Clipboard Copy Fix, Troubleshooting Logs UI Polish & Deep Audit Fixes
 
 - **Fixed `OpenClipboard Failed (0x800401D0 / CLIPBRD_E_CANT_OPEN)` (`Services/ClipboardHelper.cs`, `MainWindow.xaml.cs`, `Services/DiagnosticLogger.cs`):**

@@ -312,7 +312,19 @@ public static unsafe class SimdDsp
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public float Process(float x, in BiquadCoeffs c)
         {
+            if (!float.IsFinite(x))
+                x = 0f;
+
             float y = c.B0 * x + c.B1 * _x1 + c.B2 * _x2 + c.A1 * _y1 + c.A2 * _y2;
+            if (!float.IsFinite(y))
+            {
+                _x1 = _x2 = _y1 = _y2 = 0f;
+                return 0f;
+            }
+
+            if (MathF.Abs(y) < 1e-25f)
+                y = 0f;
+
             _x2 = _x1;
             _x1 = x;
             _y2 = _y1;

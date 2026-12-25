@@ -27,6 +27,8 @@ public sealed unsafe class RnNoiseAiFilter : IDisposable
     private readonly bool _isAvailable;
 
     private readonly float[] _inFrameBuf = new float[FrameSize];
+    private readonly float[] _prevInFrameBuf = new float[FrameSize];
+    private readonly float[] _prevInFrameBuf2 = new float[FrameSize];
     private readonly float[] _scaledIn = new float[FrameSize];
     private readonly float[] _scaledOut = new float[FrameSize];
     private int _inFill;
@@ -60,6 +62,8 @@ public sealed unsafe class RnNoiseAiFilter : IDisposable
     public void ResetStreamAlignment()
     {
         Array.Clear(_inFrameBuf, 0, _inFrameBuf.Length);
+        Array.Clear(_prevInFrameBuf, 0, _prevInFrameBuf.Length);
+        Array.Clear(_prevInFrameBuf2, 0, _prevInFrameBuf2.Length);
         Array.Clear(_outCleanRing, 0, _outCleanRing.Length);
         Array.Clear(_outDryRing, 0, _outDryRing.Length);
         _inFill = 0;
@@ -124,11 +128,14 @@ public sealed unsafe class RnNoiseAiFilter : IDisposable
             if (_ringCount < RingCapacity - 1)
             {
                 _outCleanRing[_ringWrite] = _scaledOut[n] * ScaleFromPcm16;
-                _outDryRing[_ringWrite] = _inFrameBuf[n];
+                // Delay dry reference by 2 frames (960 samples = 20 ms) to match rnnoise_process_frame analysis+synthesis overlap delay
+                _outDryRing[_ringWrite] = _prevInFrameBuf2[n];
                 _ringWrite = (_ringWrite + 1) & RingMask;
                 _ringCount++;
             }
         }
+        _prevInFrameBuf.AsSpan().CopyTo(_prevInFrameBuf2);
+        _inFrameBuf.AsSpan().CopyTo(_prevInFrameBuf);
     }
 
     public void Dispose()

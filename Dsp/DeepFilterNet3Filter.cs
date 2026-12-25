@@ -41,6 +41,8 @@ public sealed unsafe class DeepFilterNet3Filter : IDisposable
     private IntPtr _state;
     private readonly bool _isAvailable;
     private readonly int _frameSize = ExpectedFrameSize;
+    private float _currentAttenLimDb = 26.0f;
+    private float _currentPostFilterBeta;
 
     private readonly float[] _inFrameBuf = new float[ExpectedFrameSize];
     private readonly float[] _outFrameBuf = new float[ExpectedFrameSize];
@@ -85,6 +87,8 @@ public sealed unsafe class DeepFilterNet3Filter : IDisposable
                     if (len == ExpectedFrameSize)
                     {
                         _frameSize = len;
+                        _currentAttenLimDb = attenLimDb;
+                        _currentPostFilterBeta = 0.0f;
                         df_set_post_filter_beta(_state, 0.0f);
                         _isAvailable = true;
                         Diagnostics = $"DeepFilterNet3 48 kHz Ready (hop={_frameSize}, atten={attenLimDb:F0} dB)";
@@ -118,7 +122,29 @@ public sealed unsafe class DeepFilterNet3Filter : IDisposable
     {
         if (!IsNativeLoaded)
             return;
-        try { df_set_atten_lim(_state, Math.Clamp(limDb, 6f, 100f)); } catch { }
+        float clamped = Math.Clamp(limDb, 6f, 100f);
+        _currentAttenLimDb = clamped;
+        try { df_set_atten_lim(_state, clamped); } catch { }
+    }
+
+    public void ConfigureDynamicProfile(float attenLimDb, float postFilterBeta)
+    {
+        if (!IsNativeLoaded)
+            return;
+
+        float lim = Math.Clamp(attenLimDb, 6f, 90f);
+        if (MathF.Abs(lim - _currentAttenLimDb) > 0.25f)
+        {
+            _currentAttenLimDb = lim;
+            try { df_set_atten_lim(_state, lim); } catch { }
+        }
+
+        float beta = Math.Clamp(postFilterBeta, 0f, 0.05f);
+        if (MathF.Abs(beta - _currentPostFilterBeta) > 0.002f)
+        {
+            _currentPostFilterBeta = beta;
+            try { df_set_post_filter_beta(_state, beta); } catch { }
+        }
     }
 
     public void ResetStreamAlignment()

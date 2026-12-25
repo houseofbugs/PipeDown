@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 236" width="920" height="236" role="img" aria-label="PipeDown Dual Audio Architecture: Any Voice vs My Voice">
+  <rect x="0.5" y="0.5" width="919" height="235" rx="18" fill="#111113" stroke="#FFFFFF" stroke-opacity="0.10"/>
+
+  <!-- LEFT CARD: ANY VOICE (SHARED PC) -->
+  <g transform="translate(22, 22)">
+    <rect x="0" y="0" width="428" height="192" rx="14" fill="#1C1C1E" stroke="#0A84FF" stroke-opacity="0.35"/>
+    <circle cx="24" cy="26" r="5" fill="#0A84FF"/>
+    <text x="38" y="30.5" fill="#F5F5F7" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700">Any Voice · Shared PC</text>
+    <rect x="308" y="15" width="102" height="22" rx="11" fill="#0A84FF" fill-opacity="0.18"/>
+    <text x="359" y="29.5" text-anchor="middle" fill="#64B5FF" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="700">ZERO TRAINING</text>
+
+    <!-- Pipeline Row 1 -->
+    <rect x="18" y="54" width="120" height="44" rx="9" fill="#242426" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <text x="78" y="73" text-anchor="middle" fill="#F5F5F7" font-family="Segoe UI, -apple-system, sans-serif" font-size="11.2" font-weight="600">Click Shaver</text>
+    <text x="78" y="88" text-anchor="middle" fill="#8E8E93" font-family="Segoe UI, -apple-system, sans-serif" font-size="9.8">3 ms Lookahead</text>
+
+    <path d="M142 76 L151 76" stroke="#0A84FF" stroke-width="2" stroke-linecap="round"/>
+
+    <rect x="155" y="54" width="126" height="44" rx="9" fill="#242426" stroke="#0A84FF" stroke-opacity="0.45"/>
+    <text x="218" y="73" text-anchor="middle" fill="#F5F5F7" font-family="Segoe UI, -apple-system, sans-serif" font-size="11.2" font-weight="600">DeepFilterNet3</text>
+    <text x="218" y="88" text-anchor="middle" fill="#64B5FF" font-family="Segoe UI, -apple-system, sans-serif" font-size="9.8">Full 48 kHz AI</text>
+
+    <path d="M285 76 L294 76" stroke="#0A84FF" stroke-width="2" stroke-linecap="round"/>
+
+    <rect x="298" y="54" width="112" height="44" rx="9" fill="#242426" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <text x="354" y="73" text-anchor="middle" fill="#F5F5F7" font-family="Segoe UI, -apple-system, sans-serif" font-size="11.2" font-weight="600">Distance Gate</text>
+    <text x="354" y="88" text-anchor="middle" fill="#8E8E93" font-family="Segoe UI, -apple-system, sans-serif" font-size="9.8">Fades Room TV</text>
+
+    <!-- Bottom Output Bar -->
+    <rect x="18" y="114" width="392" height="42" rx="9" fill="#161618" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="214" y="132" text-anchor="middle" fill="#E5E5EA" font-family="Segoe UI, -apple-system, sans-serif" font-size="11.2" font-weight="600">Optional Blocked Voice (-∞ dB)  ·  Studio EQ  ·  Whisper  ·  Shout Tamer</text>
+    <text x="214" y="147" text-anchor="middle" fill="#8E8E93" font-family="Segoe UI, -apple-system, sans-serif" font-size="10">Anyone can sit down &amp; talk — 10s Eco-Sleep drops idle CPU to ~0%</text>
+
+    <text x="214" y="177" text-anchor="middle" fill="#64B5FF" font-family="Segoe UI, -apple-system, sans-serif" font-size="10.8" font-weight="600">Full 24 kHz Nyquist Studio Clarity · Zero Enrollment Required</text>
+  </g>
+
+  <!-- RIGHT CARD: MY VOICE (VOICE LOCK) -->
+  <g transform="translate(470, 22)">
+    <rect x="0" y="0" width="428" height="192" rx="14" fill="#1C1C1E" stroke="#30D158" stroke-opacity="0.35"/>
+    <circle cx="24" cy="26" r="5" fill="#30D158"/>
+    <text x="38" y="30.5" fill="#F5F5F7" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700">My Voice · Voice Lock</text>
+    <rect x="304" y="15" width="106" height="22" rx="11" fill="#30D158" fill-opacity="0.16"/>
+    <text x="357" y="29.5" text-anchor="middle" fill="#30D158" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="700">6–15s SAMPLE</text>
+
+    <!-- Pipeline Row 1 -->
+    <rect x="18" y="54" width="124" height="44" rx="9" fill="#242426" stroke="#30D158" stroke-opacity="0.45"/>
+    <text x="80" y="73" text-anchor="middle" fill="#F5F5F7" font-family="Segoe UI, -apple-system, sans-serif" font-size="11.2" font-weight="600">DFN3 48 kHz</text>
+    <text x="80" y="88" text-anchor="middle" fill="#30D158" font-family="Segoe UI, -apple-system, sans-serif" font-size="9.8">Single-Talk Path</text>
+
+    <text x="150" y="80" text-anchor="middle" fill="#8E8E93" font-family="Segoe UI, -apple-system, sans-serif" font-size="13" font-weight="700">⇄</text>
+
+    <rect x="158" y="54" width="134" height="44" rx="9" fill="#242426" stroke="#30D158" stroke-opacity="0.45"/>
+    <text x="225" y="73" text-anchor="middle" fill="#F5F5F7" font-family="Segoe UI, -apple-system, sans-serif" font-size="11.2" font-weight="600">VoxLock v2 INT8</text>
+    <text x="225" y="88" text-anchor="middle" fill="#8E8E93" font-family="Segoe UI, -apple-system, sans-serif" font-size="9.8">91-Tap AVX2 Kaiser</text>
+
+    <path d="M296 76 L305 76" stroke="#30D158" stroke-width="2" stroke-linecap="round"/>
+
+    <rect x="309" y="54" width="101" height="44" rx="9" fill="#242426" stroke="#FF453A" stroke-opacity="0.45"/>
+    <text x="359.5" y="73" text-anchor="middle" fill="#F5F5F7" font-family="Segoe UI, -apple-system, sans-serif" font-size="11.2" font-weight="600">CAM++ Gate</text>
+    <text x="359.5" y="88" text-anchor="middle" fill="#FF6961" font-family="Segoe UI, -apple-system, sans-serif" font-size="9.8">-∞ dB Clamp</text>
+
+    <!-- Bottom Output Bar -->
+    <rect x="18" y="114" width="392" height="42" rx="9" fill="#161618" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="214" y="132" text-anchor="middle" fill="#E5E5EA" font-family="Segoe UI, -apple-system, sans-serif" font-size="11.2" font-weight="600">0-Sample Aligned Crossfade  ·  Up to 4 Blocked Voices  ·  RNNoise (Full Muzzle)</text>
+    <text x="214" y="147" text-anchor="middle" fill="#8E8E93" font-family="Segoe UI, -apple-system, sans-serif" font-size="10">Isolates your voice even when someone talks directly over you</text>
+
+    <text x="214" y="177" text-anchor="middle" fill="#30D158" font-family="Segoe UI, -apple-system, sans-serif" font-size="10.8" font-weight="600">Dual-Speaker Double-Talk Preservation · 100% On-Device</text>
+  </g>
+</svg>

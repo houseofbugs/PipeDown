@@ -127,7 +127,7 @@ public static class DiagnosticLogger
         IReadOnlyList<AudioDeviceInfo> renders,
         int maxLogLines = 90)
     {
-        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 2, 4, 0);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 3, 0, 0);
         var uptime = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64));
         var journal = CoreAudioCrashJournal.ReadJournalSafe();
 

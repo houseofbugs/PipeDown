@@ -66,7 +66,9 @@ public sealed class DualSpeakerGate
         float blockedRejectThresh,
         float postTseDb,
         float targetTsePresenceRatio,
-        bool whisperMode = false)
+        bool whisperMode = false,
+        bool hasTargetVoiceLock = true,
+        bool universalNearFieldSpeech = false)
     {
         if (!filterActive)
         {
@@ -91,17 +93,6 @@ public sealed class DualSpeakerGate
         float tseFallbackDb = whisperMode ? -55f : -44f;
         float holdFloorDb = whisperMode ? -61f : -52f;
 
-        bool camTargetMatch = sTarget >= effTargetThresh;
-        bool tseTargetFallback = sTarget <= 0.001f && postTseDb > tseFallbackDb && targetTsePresenceRatio > (whisperMode ? 0.26f : 0.34f);
-        if (camTargetMatch || tseTargetFallback)
-        {
-            _targetHoldCounter = TargetHoldHops;
-        }
-        else if (_targetHoldCounter > 0)
-        {
-            _targetHoldCounter--;
-        }
-
         bool blockedMatchNow = blockedVoiceEnabled && (sBlocked >= blockedRejectThresh);
         if (blockedMatchNow)
         {
@@ -112,8 +103,42 @@ public sealed class DualSpeakerGate
             _blockedHoldCounter--;
         }
 
-        bool targetActive = camTargetMatch || tseTargetFallback || (_targetHoldCounter > 0 && postTseDb > holdFloorDb);
         bool blockedActive = blockedVoiceEnabled && (blockedMatchNow || _blockedHoldCounter > 0);
+        bool targetActive;
+
+        if (hasTargetVoiceLock)
+        {
+            bool camTargetMatch = sTarget >= effTargetThresh;
+            bool tseTargetFallback = sTarget <= 0.001f && postTseDb > tseFallbackDb && targetTsePresenceRatio > (whisperMode ? 0.26f : 0.34f);
+            if (camTargetMatch || tseTargetFallback)
+            {
+                _targetHoldCounter = TargetHoldHops;
+            }
+            else if (_targetHoldCounter > 0)
+            {
+                _targetHoldCounter--;
+            }
+
+            targetActive = camTargetMatch || tseTargetFallback || (_targetHoldCounter > 0 && postTseDb > holdFloorDb);
+        }
+        else
+        {
+            // Universal ("Any Voice") mode or unenrolled target: never let bypass presence ratio=1.0 mask a Blocked Speaker!
+            bool nearFieldSignal = blockedActive
+                ? (universalNearFieldSpeech && sBlocked < blockedRejectThresh + 0.10f && postTseDb > -24f)
+                : universalNearFieldSpeech;
+
+            if (nearFieldSignal)
+            {
+                _targetHoldCounter = TargetHoldHops;
+            }
+            else if (_targetHoldCounter > 0)
+            {
+                _targetHoldCounter--;
+            }
+
+            targetActive = nearFieldSignal || (!blockedActive && _targetHoldCounter > 0 && postTseDb > holdFloorDb);
+        }
 
         // Decide single-talk clamp vs double-talk preservation
         bool clampToSilence = false;

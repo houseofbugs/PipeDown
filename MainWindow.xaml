@@ -3,9 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="PipeDown"
-        Width="520" Height="690"
+        Width="520" Height="715"
         MinWidth="480" MinHeight="640"
-        MaxWidth="620" MaxHeight="820"
+        MaxWidth="620" MaxHeight="850"
         WindowStartupLocation="CenterScreen"
         Loaded="Window_Loaded"
         PreviewKeyDown="Window_PreviewKeyDown"
@@ -26,10 +26,57 @@
 
     <Border x:Name="RootWindowBorder" BorderBrush="#1CFFFFFF" BorderThickness="1" Background="#111113">
         <Grid>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="48"/>
-                <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
+            <!-- COMPACT ALWAYS-ON-TOP MINI BAR (62px height) -->
+            <Border x:Name="MiniBarShell" Visibility="Collapsed" Background="#161618" Padding="12,0,10,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Border x:Name="MiniStateBadgeBorder" Grid.Column="0" Background="#2430D158" BorderBrush="#4030D158" BorderThickness="1"
+                            CornerRadius="11" Padding="9,4" VerticalAlignment="Center"
+                            ToolTip="Live PipeDown status">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="MiniStateDot" Width="7" Height="7" Fill="#30D158" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="MiniStateText" Text="Quiet" FontSize="11.2" FontWeight="SemiBold" Foreground="#30D158" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel x:Name="MiniVisualizerPanel" Grid.Column="1" Orientation="Horizontal"
+                                HorizontalAlignment="Center" VerticalAlignment="Center" Height="28" Margin="8,0"/>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="MiniModeBtn" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                Style="{StaticResource AppleSecondaryButtonStyle}" Padding="8,4.5" FontSize="10.8"
+                                Margin="0,0,5,0" Content="Any Voice" Click="MiniModeBtn_Click"
+                                ToolTip="Switch between Any Voice (Shared PC) and My Voice (Voice Lock)"/>
+                        <Button x:Name="MiniMuteBtn" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                Style="{StaticResource AppleSecondaryButtonStyle}" Padding="8,4.5" FontSize="10.8"
+                                Margin="0,0,5,0" Content="Mute" Click="QuickMuteBtn_Click"
+                                ToolTip="Mute or unmute your microphone across Discord and games"/>
+                        <Button x:Name="MiniWhisperBtn" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                Style="{StaticResource AppleSecondaryButtonStyle}" Padding="7,4.5" FontSize="10.8"
+                                Margin="0,0,6,0" Content="Whisper" Click="WhisperToggleBtn_Click"
+                                ToolTip="Toggle Late-Night Whisper Boost"/>
+                        <Button x:Name="MiniExpandBtn" Style="{StaticResource AppleIconButtonStyle}" Width="26" Height="26"
+                                ToolTip="Expand back to full PipeDown window" Click="ToggleMiniBarBtn_Click">
+                            <Path Data="M15,3 H21 V9 M9,21 H3 V15 M21,3 L14,10 M3,21 L10,14"
+                                  Width="12.5" Height="12.5" Stretch="Uniform"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- FULL APPLICATION SHELL -->
+            <Grid x:Name="FullAppShellGrid" Visibility="Visible">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="48"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
 
             <!-- ============================================================ -->
             <!-- MINIMAL APPLE TITLE BAR (48px)                               -->
@@ -85,8 +132,15 @@
                         <Ellipse x:Name="WizDot5" Width="6" Height="6" Fill="#3A3A3C" Margin="3,0"/>
                     </StackPanel>
 
-                    <!-- Right Window Controls: About Info + Settings Gear + Divider + Minimize + Close-to-Tray -->
+                    <!-- Right Window Controls: Mini Bar + About Info + Settings Gear + Divider + Minimize + Close-to-Tray -->
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="MiniBarHeaderBtn" Style="{StaticResource AppleIconButtonStyle}" ToolTip="Mini Bar Mode — compact always-on-top bar for a second monitor"
+                                Click="ToggleMiniBarBtn_Click" Margin="0,0,2,0">
+                            <Path Data="M4,6 H20 A2,2 0 0,1 22,8 V16 A2,2 0 0,1 20,18 H4 A2,2 0 0,1 2,16 V8 A2,2 0 0,1 4,6 Z M6,12 H11 M15,12 H18"
+                                  Width="14.5" Height="14.5" Stretch="Uniform"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  StrokeThickness="1.75" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                        </Button>
                         <Button x:Name="AboutHeaderBtn" Style="{StaticResource AppleIconButtonStyle}" ToolTip="About PipeDown"
                                 Click="OpenAboutBtn_Click" Margin="0,0,2,0">
                             <Path Data="M12,2 A10,10 0 1,0 22,12 A10,10 0 0,0 12,2 Z M12,16 V11.5 M12,8 H12.01"
@@ -160,6 +214,25 @@
                                         FontSize="11.5" ToolTip="Open Windows Microphone Privacy settings so you can allow desktop apps"
                                         Click="OpenMicPrivacyBtn_Click"/>
                             </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Contextual Windows Mic Volume / Mute Health Alert -->
+                    <Border x:Name="WinMicHealthBanner" Visibility="Collapsed"
+                            Background="#2A1F12" BorderBrush="#4DFF9F0A" BorderThickness="1"
+                            CornerRadius="12" Padding="14,9" Margin="0,0,0,14">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,105,0">
+                                <Ellipse Width="7" Height="7" Fill="#FF9F0A" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="WinMicHealthBannerText" Text="Your microphone is muted in Windows Sound"
+                                           FontSize="12" FontWeight="Medium" Foreground="#FFD60A" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                            <Button Style="{StaticResource AppleLinkButtonStyle}" Content="Unmute &amp; Fix"
+                                    FontSize="11.5" FontWeight="SemiBold"
+                                    ToolTip="Unmute your mic and restore its Windows volume level automatically"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center"
+                                    Click="FixWindowsMicHealthBtn_Click"/>
                         </Grid>
                     </Border>
 
@@ -269,7 +342,19 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 2. 3-WAY APPLE SEGMENTED PRESETS -->
+                    <!-- 2. 2-WAY VOICE MODE SWITCHER (ANY VOICE VS MY VOICE) -->
+                    <Border Background="#161618" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,0,9">
+                        <UniformGrid Columns="2">
+                            <RadioButton x:Name="ModeAnyVoiceRadio" GroupName="VoiceModeGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                         Content="Any Voice · Shared PC" IsChecked="True" Click="VoiceModeRadio_Click"
+                                         ToolTip="Zero voice training — cleans noise, clicks, and distant room chatter for anyone sitting at the mic"/>
+                            <RadioButton x:Name="ModeMyVoiceRadio" GroupName="VoiceModeGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                         Content="My Voice · Voice Lock" Click="VoiceModeRadio_Click"
+                                         ToolTip="Locks onto your recorded voiceprint and blocks nearby speakers even while you talk"/>
+                        </UniformGrid>
+                    </Border>
+
+                    <!-- 3. 3-WAY APPLE SEGMENTED PRESETS -->
                     <Border Background="#161618" BorderBrush="#10FFFFFF" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,0,7">
                         <UniformGrid Columns="3">
                             <RadioButton x:Name="PresetPoliteRadio" GroupName="FilterPresetGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
@@ -287,18 +372,41 @@
                                Text="Best for everyday calls — keeps your voice clear while tuning out nearby voices."
                                FontSize="11.5" Foreground="#8E8E93" TextAlignment="Center" TextWrapping="Wrap" Margin="6,0,6,16"/>
 
-                    <!-- 3. VOICE PROFILES INSET GROUPED CARD -->
+                    <!-- 4. ADAPTIVE MIDDLE CARD (SHARED PC SOUND OR MY VOICE + BLOCKED VOICE) -->
                     <Grid Margin="4,0,4,7">
-                        <TextBlock Text="VOICES" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" VerticalAlignment="Center"/>
-                        <Button Style="{StaticResource AppleLinkButtonStyle}" Content="Fine-Tune" FontSize="11.5"
-                                ToolTip="Adjust how easily PipeDown picks up your voice or blocks someone else"
-                                HorizontalAlignment="Right" VerticalAlignment="Center" Click="OpenCalibrationLink_Click"/>
+                        <TextBlock x:Name="HomeMiddleCardHeader" Text="SHARED PC SOUND" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                        <Button x:Name="HomeMiddleCardLinkBtn" Style="{StaticResource AppleLinkButtonStyle}" Content="Sound &amp; EQ" FontSize="11.5"
+                                ToolTip="Open Sound &amp; EQ or Fine-Tune settings"
+                                HorizontalAlignment="Right" VerticalAlignment="Center" Click="HomeMiddleCardLinkBtn_Click"/>
                     </Grid>
 
                     <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Margin="0,0,0,15">
                         <StackPanel>
-                            <!-- Row 1: My Voice -->
-                            <Grid Margin="15,13,15,13">
+                            <!-- Row 1A (Any Voice Mode): Quick 1-Click Voice Tone Selector -->
+                            <StackPanel x:Name="HomeAnyVoiceSection" Margin="15,12,15,12" Visibility="Visible">
+                                <Grid Margin="0,0,0,8">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="Voice Tone" FontSize="12.8" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="HomeToneBadgeText" Text="·  Natural" FontSize="11.3" Foreground="#8E8E93" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock Text="Works instantly — no recording" FontSize="11" Foreground="#0A84FF" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                                <Border Background="#161618" BorderBrush="#10FFFFFF" BorderThickness="1" CornerRadius="9" Padding="2.5">
+                                    <UniformGrid Columns="4">
+                                        <RadioButton x:Name="HomeToneNaturalRadio" GroupName="HomeVoiceToneGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                                     Padding="4,5.5" FontSize="11.5" Tag="Natural" Content="Natural" IsChecked="True" Click="TonePresetRadio_Click"/>
+                                        <RadioButton x:Name="HomeToneWarmRadio" GroupName="HomeVoiceToneGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                                     Padding="4,5.5" FontSize="11.5" Tag="WarmPodcast" Content="Warm" Click="TonePresetRadio_Click"/>
+                                        <RadioButton x:Name="HomeToneCrispRadio" GroupName="HomeVoiceToneGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                                     Padding="4,5.5" FontSize="11.5" Tag="CrispCallouts" Content="Crisp" Click="TonePresetRadio_Click"/>
+                                        <RadioButton x:Name="HomeToneSmoothRadio" GroupName="HomeVoiceToneGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                                     Padding="4,5.5" FontSize="11.5" Tag="SmoothDeep" Content="Deep" Click="TonePresetRadio_Click"/>
+                                    </UniformGrid>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- Row 1B (My Voice Mode): Enrolled Voiceprint Row -->
+                            <Grid x:Name="HomeMyVoiceSection" Margin="15,13,15,13" Visibility="Collapsed">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
@@ -504,19 +612,33 @@
                                         </StackPanel>
                                     </Grid>
 
+                                    <!-- Close-Mic Distance Gate (Any Voice Mode) -->
+                                    <StackPanel x:Name="DistanceGateCalibrationPanel" Margin="0,0,0,10">
+                                        <Grid Margin="0,0,0,2" ToolTip="In Any Voice mode, fades out quieter background chatter or TV across the room while keeping close-mic speech clear">
+                                            <TextBlock Text="Close-Mic Distance Gate (Any Voice)" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock x:Name="ValDistanceGateText" Text="55%" FontSize="11.8" FontWeight="SemiBold" Foreground="#0A84FF" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderDistanceGate" Style="{StaticResource AppleSliderStyle}" Minimum="0" Maximum="100" Value="55"
+                                                ToolTip="Move right to block more distant talking/TV across the room; move left to keep a looser pickup zone"
+                                                ValueChanged="DistanceGateSlider_ValueChanged"/>
+                                        <Border Height="1" Background="#12FFFFFF" Margin="0,10,0,2"/>
+                                    </StackPanel>
+
                                     <!-- My Voice Pickup -->
-                                    <Grid Margin="0,0,0,5" ToolTip="Move left if your voice ever cuts out when speaking softly. Move right if nearby voices sneak in.">
-                                        <TextBlock Text="My Voice Pickup" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
-                                        <TextBlock x:Name="ValTargetSensText" Text="Match 0%  ·  Goal 32%" FontSize="11.8" FontWeight="SemiBold" Foreground="#30D158" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                    <Grid x:Name="TargetSimTrack" Height="8" Margin="0,0,0,3">
-                                        <Border Background="#2C2C2E" CornerRadius="4"/>
-                                        <Border x:Name="TargetSimFill" HorizontalAlignment="Left" Width="0" CornerRadius="4" Background="#30D158"/>
-                                        <Border x:Name="TargetThreshTick" Width="2.5" Height="12" Background="#FFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="1"/>
-                                    </Grid>
-                                    <Slider x:Name="SliderTargetSens" Style="{StaticResource AppleGreenSliderStyle}" Minimum="15" Maximum="75" Value="32"
-                                            ToolTip="Move left to pick up your voice more easily; move right to be stricter"
-                                            ValueChanged="CalibrationSlider_ValueChanged" Margin="0,0,0,10"/>
+                                    <StackPanel x:Name="TargetPickupCalibrationPanel">
+                                        <Grid Margin="0,0,0,5" ToolTip="Move left if your voice ever cuts out when speaking softly. Move right if nearby voices sneak in.">
+                                            <TextBlock Text="My Voice Pickup (Voice Lock)" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock x:Name="ValTargetSensText" Text="Match 0%  ·  Goal 32%" FontSize="11.8" FontWeight="SemiBold" Foreground="#30D158" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <Grid x:Name="TargetSimTrack" Height="8" Margin="0,0,0,3">
+                                            <Border Background="#2C2C2E" CornerRadius="4"/>
+                                            <Border x:Name="TargetSimFill" HorizontalAlignment="Left" Width="0" CornerRadius="4" Background="#30D158"/>
+                                            <Border x:Name="TargetThreshTick" Width="2.5" Height="12" Background="#FFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="1"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderTargetSens" Style="{StaticResource AppleGreenSliderStyle}" Minimum="15" Maximum="75" Value="32"
+                                                ToolTip="Move left to pick up your voice more easily; move right to be stricter"
+                                                ValueChanged="CalibrationSlider_ValueChanged" Margin="0,0,0,10"/>
+                                    </StackPanel>
 
                                     <Border Height="1" Background="#12FFFFFF" Margin="0,2,0,12"/>
 
@@ -835,6 +957,19 @@
                                     <ComboBox x:Name="OutputCableCombo" Style="{StaticResource AppleComboBoxStyle}"
                                               ToolTip="Keep this set to PipeDown so Discord and games hear your filtered voice"
                                               SelectionChanged="OutputCableCombo_SelectionChanged"/>
+
+                                    <Border Height="1" Background="#12FFFFFF" Margin="0,12,0,12"/>
+
+                                    <Grid>
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                                            <TextBlock Text="Windows Mic Health" FontSize="12.2" FontWeight="Medium" Foreground="#F5F5F7"/>
+                                            <TextBlock x:Name="MicHealthStatusText" Text="Checking Windows microphone volume &amp; mute state..." FontSize="11.2" Foreground="#8E8E93" TextWrapping="Wrap" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <Button x:Name="FixMicHealthBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="10,6" FontSize="11.3"
+                                                Content="Unmute &amp; Fix Level" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                ToolTip="Unmute your mic and restore optimal Windows input volume"
+                                                Click="FixWindowsMicHealthBtn_Click"/>
+                                    </Grid>
                                 </StackPanel>
                             </Border>
 
@@ -890,14 +1025,41 @@
                             <TextBlock Text="CLICK A BUTTON &amp; PRESS ANY KEY SHORTCUT" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" Margin="4,0,0,7"/>
                             <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Margin="0,0,0,14">
                                 <StackPanel>
-                                    <!-- Row 1: Mute My Mic -->
+                                    <!-- Row 1: Mute My Mic + Behavior Selector -->
+                                    <StackPanel Margin="15,10.5">
+                                        <Grid>
+                                            <TextBlock Text="Mute My Mic (Cough / Privacy)" FontSize="12.3" FontWeight="Medium" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                <Button x:Name="HkMicMuteBtn" Style="{StaticResource AppleSecondaryButtonStyle}" MinWidth="128" Padding="10,5.5" FontSize="11.5"
+                                                        Tag="ToggleMicMute" Content="None" ToolTip="Click, then press a shortcut to silence your mic across Discord and all games" Click="HotkeyRecordBtn_Click"/>
+                                                <Button Style="{StaticResource AppleIconButtonStyle}" Width="26" Height="26" Margin="6,0,0,0"
+                                                        Tag="ToggleMicMute" Click="HotkeyClearBtn_Click" ToolTip="Remove shortcut">
+                                                    <Path Data="M 2 2 L 8 8 M 8 2 L 2 8" Width="8.5" Height="8.5" Stretch="Uniform"
+                                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                </Button>
+                                            </StackPanel>
+                                        </Grid>
+                                        <Border Background="#161618" BorderBrush="#10FFFFFF" BorderThickness="1" CornerRadius="8" Padding="2" Margin="0,8,0,0">
+                                            <UniformGrid Columns="3">
+                                                <RadioButton x:Name="MuteModeToggleRadio" GroupName="MuteBehaviorGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                                             Padding="4,4.5" FontSize="11" Tag="ToggleMute" Content="Toggle Mute" IsChecked="True" Click="MuteBehaviorRadio_Click"/>
+                                                <RadioButton x:Name="MuteModeHoldMuteRadio" GroupName="MuteBehaviorGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                                             Padding="4,4.5" FontSize="11" Tag="PushToMute" Content="Hold to Mute" Click="MuteBehaviorRadio_Click"/>
+                                                <RadioButton x:Name="MuteModeHoldTalkRadio" GroupName="MuteBehaviorGroup" Style="{StaticResource AppleSegmentedRadioStyle}"
+                                                             Padding="4,4.5" FontSize="11" Tag="PushToTalk" Content="Hold to Talk" Click="MuteBehaviorRadio_Click"/>
+                                            </UniformGrid>
+                                        </Border>
+                                        <TextBlock x:Name="LblMuteBehaviorHint" Text="Press once to mute, press again to unmute." FontSize="10.8" Foreground="#8E8E93" Margin="2,4,0,0"/>
+                                    </StackPanel>
+                                    <Border Height="1" Background="#12FFFFFF" Margin="15,0"/>
+                                    <!-- Row 1B: Switch Any Voice <-> My Voice -->
                                     <Grid Margin="15,10.5">
-                                        <TextBlock Text="Mute My Mic (Cough / Privacy)" FontSize="12.3" FontWeight="Medium" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Switch Any Voice ↔ My Voice" FontSize="12.3" FontWeight="Medium" Foreground="#F5F5F7" VerticalAlignment="Center"/>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                            <Button x:Name="HkMicMuteBtn" Style="{StaticResource AppleSecondaryButtonStyle}" MinWidth="128" Padding="10,5.5" FontSize="11.5"
-                                                    Tag="ToggleMicMute" Content="None" ToolTip="Click, then press a shortcut to silence your mic across Discord and all games" Click="HotkeyRecordBtn_Click"/>
+                                            <Button x:Name="HkVoiceModeBtn" Style="{StaticResource AppleSecondaryButtonStyle}" MinWidth="128" Padding="10,5.5" FontSize="11.5"
+                                                    Tag="ToggleVoiceMode" Content="None" ToolTip="Click, then press a shortcut to switch between Any Voice (Shared PC) and My Voice (Voice Lock)" Click="HotkeyRecordBtn_Click"/>
                                             <Button Style="{StaticResource AppleIconButtonStyle}" Width="26" Height="26" Margin="6,0,0,0"
-                                                    Tag="ToggleMicMute" Click="HotkeyClearBtn_Click" ToolTip="Remove shortcut">
+                                                    Tag="ToggleVoiceMode" Click="HotkeyClearBtn_Click" ToolTip="Remove shortcut">
                                                 <Path Data="M 2 2 L 8 8 M 8 2 L 2 8" Width="8.5" Height="8.5" Stretch="Uniform"
                                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                             </Button>
@@ -1137,7 +1299,7 @@
                                     <Grid Margin="15,12">
                                         <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                             <TextBlock Text="App Updates" FontSize="12.5" FontWeight="Medium" Foreground="#F5F5F7"/>
-                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.2.4 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
+                                            <TextBlock x:Name="LblUpdateStatus" Text="PipeDown v1.3.0 · Up to date" FontSize="11.2" Foreground="#8E8E93" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <Button x:Name="CheckUpdatesBtn" Style="{StaticResource AppleSecondaryButtonStyle}" Padding="11,6" FontSize="11.5"
                                                 Content="Check Now" ToolTip="Check online for a newer version of PipeDown"
@@ -1148,7 +1310,7 @@
                             </Border>
 
                             <Grid Margin="4,4,4,0">
-                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.2.4 · Safe Mic Recovery On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown v1.3.0 · Safe Mic Recovery On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
                                 <Button Style="{StaticResource AppleDangerTextButtonStyle}" Content="Quit PipeDown"
                                         ToolTip="Close PipeDown completely and switch Windows back to your normal mic"
                                         HorizontalAlignment="Right" VerticalAlignment="Center" Click="FullExitButton_Click"/>
@@ -1168,7 +1330,7 @@
                                     </Border>
 
                                     <TextBlock Text="PipeDown" FontSize="20" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Center"/>
-                                    <TextBlock x:Name="AboutVersionText" Text="Version 1.2.4" FontSize="12" Foreground="#8E8E93"
+                                    <TextBlock x:Name="AboutVersionText" Text="Version 1.3.0" FontSize="12" Foreground="#8E8E93"
                                                HorizontalAlignment="Center" Margin="0,3,0,10"/>
                                     <TextBlock Text="Keeps your voice crystal clear in Discord and games while blocking other people talking in the same room — running 100% privately on your PC."
                                                FontSize="12" Foreground="#AEAEB2" TextAlignment="Center" TextWrapping="Wrap" LineHeight="17.5" MaxWidth="390"/>
@@ -1357,12 +1519,19 @@
                     </Grid.RowDefinitions>
 
                     <StackPanel Grid.Row="0" VerticalAlignment="Center">
-                        <TextBlock Text="STEP 3 OF 5 · REQUIRED" FontSize="11" FontWeight="SemiBold" Foreground="#30D158" Margin="0,0,0,4"/>
-                        <TextBlock Text="Teach PipeDown Your Voice" FontSize="20" FontWeight="SemiBold" Foreground="#F5F5F7" Margin="0,0,0,6"/>
-                        <TextBlock Text="Read the paragraph below out loud in your normal voice while others in the room stay quiet (about 6 to 15 seconds)."
-                                   FontSize="12.2" Foreground="#8E8E93" TextWrapping="Wrap" LineHeight="17.5" Margin="0,0,0,14"/>
+                        <TextBlock Text="STEP 3 OF 5 · CHOOSE YOUR MODE" FontSize="11" FontWeight="SemiBold" Foreground="#0A84FF" Margin="0,0,0,4"/>
+                        <TextBlock Text="Who Uses This PC?" FontSize="20" FontWeight="SemiBold" Foreground="#F5F5F7" Margin="0,0,0,6"/>
+                        <TextBlock Text="For a shared PC, pick Any Voice (zero recording). For your own desk, record your voice below for strict Voice Lock."
+                                   FontSize="12" Foreground="#8E8E93" TextWrapping="Wrap" LineHeight="17" Margin="0,0,0,12"/>
 
-                        <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Padding="16,14" Margin="0,0,0,14">
+                        <Button x:Name="WizUseAnyVoiceBtn" Style="{StaticResource ApplePrimaryButtonStyle}" Padding="14,10" FontSize="12.2"
+                                Content="Use Any Voice Mode (Shared PC — No Recording Needed)"
+                                Click="WizUseAnyVoiceModeBtn_Click" Margin="0,0,0,10"/>
+
+                        <TextBlock Text="OR RECORD YOUR VOICE FOR STRICT SINGLE-VOICE LOCK" FontSize="10" FontWeight="SemiBold" Foreground="#8E8E93"
+                                   HorizontalAlignment="Center" Margin="0,0,0,9"/>
+
+                        <Border Background="#1C1C1E" BorderBrush="#12FFFFFF" BorderThickness="1" CornerRadius="14" Padding="16,13" Margin="0,0,0,12">
                             <StackPanel>
                                 <Grid Margin="0,0,0,8">
                                     <TextBlock Text="READ THIS OUT LOUD" FontSize="10.8" FontWeight="SemiBold" Foreground="#8E8E93" VerticalAlignment="Center"/>
@@ -1677,6 +1846,7 @@
                         </StackPanel>
                     </StackPanel>
                 </Border>
+            </Grid>
             </Grid>
         </Grid>
     </Border>

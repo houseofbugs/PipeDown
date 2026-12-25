@@ -1,143 +1,154 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/houseofbugs/PipeDown/v1.2.3/Assets/PipeDown_Logo.png" width="160" alt="PipeDown Logo" />
-</p>
+<div align="center">
+  <img src="Assets/readme_hero.svg" width="920" alt="PipeDown v1.3.0 — 48 kHz AI Voice Filter & Room-Voice Blocker" />
 
-<h1 align="center">PipeDown</h1>
+  <br />
 
-<p align="center">
-  <strong>AI Target Speaker Extraction &amp; Room-Voice Blocker for Windows</strong><br />
-  Keep your own voice crystal-clear on Discord and in-game VoIP while blocking nearby human speech.
-</p>
-
-<p align="center">
   <a href="https://github.com/houseofbugs/PipeDown/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.2.3-0A84FF?style=for-the-badge&logo=github" alt="Release v1.2.3" />
+    <img src="https://img.shields.io/badge/Download-v1.3.0-0A84FF?style=for-the-badge&labelColor=1C1C1E&logo=windows11&logoColor=white" alt="Download v1.3.0" />
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge" alt="MIT License" />
+    <img src="https://img.shields.io/badge/License-MIT-30D158?style=for-the-badge&labelColor=1C1C1E" alt="MIT License" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-1C1C1E?style=for-the-badge&logo=windows" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Audio-48%20kHz%20Hybrid-64D2FF?style=for-the-badge&labelColor=1C1C1E" alt="48 kHz Hybrid Audio" />
+  <img src="https://img.shields.io/badge/GPU%20Load-0%25%20(CPU%20AVX2)-30D158?style=for-the-badge&labelColor=1C1C1E" alt="Zero GPU Load" />
   <a href="https://github.com/houseofbugs/PipeDown/actions/workflows/build.yml">
-    <img src="https://img.shields.io/badge/Build-CI-0A84FF?style=for-the-badge&logo=githubactions" alt="Build CI" />
+    <img src="https://img.shields.io/badge/CI-Windows%20x64-0A84FF?style=for-the-badge&labelColor=1C1C1E&logo=githubactions&logoColor=white" alt="Build CI" />
   </a>
-</p>
+
+  <p>
+    <strong>Shared-PC ready out of the box · Zero GPU stutter · 100% local &amp; private</strong><br />
+    <a href="https://github.com/houseofbugs/PipeDown/releases/latest">Download Latest</a> ·
+    <a href="#two-modes-one-switch">Two Modes</a> ·
+    <a href="#60-second-setup">Setup</a> ·
+    <a href="#everything-inside">Features</a> ·
+    <a href="#building-from-source">Build</a>
+  </p>
+</div>
 
 ---
 
-## Download PipeDown v1.2.3
+## Download `v1.3.0`
 
-**[Download Latest Release (`v1.2.3`)](https://github.com/houseofbugs/PipeDown/releases/latest)**
-
-| Package | Description |
+| Package | What You Get |
 | :--- | :--- |
-| **`PipeDown_Setup.exe`** *(Recommended)* | Self-contained Windows x64 installer with Start Menu / Desktop shortcuts and uninstaller. No `.NET 9` install required. |
-| **`PipeDown-Portable-win-x64.zip`** | Portable x64 build — extract anywhere and run `PipeDown.exe`. |
-| **`SHA256SUMS.txt`** | SHA-256 verification checksums for both release artifacts. |
+| **[`PipeDown_Setup.exe`](https://github.com/houseofbugs/PipeDown/releases/latest)** *(Recommended)* | Self-contained Windows 10/11 x64 installer with shortcuts, silent auto-updater, and uninstaller. No `.NET 9` install needed. |
+| **[`PipeDown-Portable-win-x64.zip`](https://github.com/houseofbugs/PipeDown/releases/latest)** | Extract anywhere and run `PipeDown.exe` — great for portable setups or USB drives. |
+| **[`SHA256SUMS.txt`](https://github.com/houseofbugs/PipeDown/releases/latest)** | SHA-256 verification checksums for both release downloads. |
 
 ---
 
-## Why PipeDown?
+## Two Modes, One Switch
 
-Standard noise suppression tools (Discord Krisp, NVIDIA Broadcast, RTX Voice) are trained to separate **speech from non-speech noise** like keyboards, fans, and street traffic. If you share a gaming room, desk, or streaming space with roommates, partners, or family, standard filters treat nearby conversation as valid speech and transmit it straight into your call.
+<div align="center">
+  <img src="Assets/readme_pipeline.svg" width="920" alt="PipeDown Dual Mode Architecture" />
+</div>
 
-**PipeDown** solves this with a hybrid 48 kHz neural pipeline running 100% locally on your CPU (zero GPU contention in games):
-1. **48 kHz Studio Single-Talk (`DeepFilterNet3`):** When you speak alone, native 48 kHz DeepFilterNet3 preserves full 24 kHz Nyquist studio mic clarity while stripping fans, AC, hiss, and desk noise.
-2. **Sample-Aligned Double-Talk Voice Lock (`VoxLock v2 INT8` + 91-Tap AVX2 Kaiser):** The instant another human voice speaks nearby, PipeDown crossfades seamlessly (`<= 1` sample phase alignment) into `VoxLock v2 INT8` (`MLAS` AVX2/VNNI) through a 91-tap AVX2/FMA Kaiser polyphase resampler (`>70 dB` stopband rejection, zero high-band room bleed).
-3. **Optional Blocked-Voice Gate (`WeSpeaker CAM++`):** Enroll a specific person in the room so PipeDown clamps output to digital silence (`-∞ dB`) when only that person is talking, while preserving double-talk when both of you speak at once.
+<br />
+
+| | **`Any Voice · Shared PC`** *(Default)* | **`My Voice · Voice Lock`** |
+| :--- | :--- | :--- |
+| **Voice Training** | **None** — works the second you open the app | Quick **6–15s** read-aloud sample |
+| **Best For** | Shared PCs, guests, fans, keyboards, TV in the room | Shared gaming rooms where someone talks right next to you |
+| **AI Engine** | Native **48 kHz `DeepFilterNet3`** + `3 ms` Click Shaver + **Smart Close-Mic Distance Gate** | Sample-aligned **48 kHz `DeepFilterNet3`** ⇄ **91-tap AVX2 Kaiser + `VoxLock v2 INT8`** |
+| **Home Card** | Instant **1-click Voice Tone** pills (`Natural`, `Warm`, `Crisp`, `Deep`) | **`My Voice`** enrollment card + live voice match tuning |
+| **Blocked Voice Gate** | Optional — still clamps an enrolled room speaker to **`-∞ dB`** | Optional — up to **4 blocked voice slots** with double-talk preservation |
+| **10s Power Saver** | Yes — drops idle CPU to **`~0%`** when quiet | Yes — wakes seamlessly via `48 ms` pre-roll buffer |
+
+Flip between modes anytime from the **Home switch**, **Mini Bar**, **System Tray**, or a **global in-game shortcut** (`Settings → Shortcuts`).
+
+---
+
+## Everything Inside
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Always-On-Top Mini Bar</h3>
+      <p>Click the compact bar button in the title bar (or tray menu) to shrink PipeDown into a sleek <code>62px</code> always-on-top status bar with a live 9-bar visualizer, <strong>Mode</strong>, <strong>Mute</strong>, and <strong>Whisper</strong> buttons — perfect for a second monitor.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Push-to-Mute &amp; Push-to-Talk</h3>
+      <p>Choose <strong>Toggle Mute</strong>, <strong>Hold to Mute</strong> (cough/privacy hold), or <strong>Hold to Talk</strong> in <code>Settings → Shortcuts</code>. Powered by non-blocking Win32 Raw Input with a stuck-key watchdog and bottom-screen HUD toast.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Windows Mic Health Auto-Fix</h3>
+      <p>Detects when Windows quietly mutes your real microphone or <code>PipeDown Microphone</code> — or drops input volume below 45% — and displays a 1-click <strong>Unmute &amp; Fix</strong> banner right on Home and in <code>Settings → Devices</code>.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Gamer Voice Guards</h3>
+      <p>Includes <strong>Late-Night Whisper Boost</strong> (<code>+20.5 dB</code> lift), <strong>Loud Shout Tamer</strong> (<code>1.4 ms</code> limiter + <code>3.35 kHz</code> harshness ducking), and a <strong>3 ms Mechanical Keyboard &amp; Mouse Click Remover</strong>.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Voice Tone &amp; 4-Band Studio EQ</h3>
+      <p>Pick <strong>Natural</strong>, <strong>Warm</strong>, <strong>Crisp</strong>, or <strong>Deep</strong> straight from Home in <em>Any Voice</em> mode, or open <code>Custom EQ (Advanced)</code> in <code>Settings → Sound</code> for <strong>Warmth</strong>, <strong>Body/Mud</strong>, <strong>Clarity</strong>, <strong>Air</strong>, and an adjustable <strong>De-Esser</strong>.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Crash-Safe CoreAudio &amp; Logs</h3>
+      <p>Atomically journals your real microphone before switching Windows defaults, preserves split Speakers + Headset playback roles, waits silently for USB headsets on boot, and keeps a 100% local zero-audio rolling log with PII-scrubbed report export.</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Presets
+
+| Preset | `Any Voice` Mode | `My Voice` Mode |
+| :--- | :--- | :--- |
+| **Polite Nod** | Gentle 48 kHz filtering + light Close-Mic Distance Gate (`25%`) | 48 kHz `DeepFilterNet3` Hybrid + `68%` `VoxLock v2 INT8` |
+| **Selective Hearing** *(Default)* | Balanced 48 kHz filtering + Close-Mic Distance Gate (`55%`) | 48 kHz `DeepFilterNet3` Hybrid + `88%` `VoxLock v2 INT8` |
+| **Full Muzzle** | Strong 48 kHz `DeepFilterNet3` (`65 dB` cap) + **`RNNoise`** + tight Distance Gate (`85%`) | Strict `100%` `VoxLock v2 INT8` + phase-aligned **`RNNoise`** + Hard Clamp |
 
 ---
 
 ## 60-Second Setup
 
-PipeDown launches a **5-step Onboarding Guide** automatically on first run (and can be re-opened anytime from **Settings → System → Start Guide**):
-
-1. **1-Click Virtual Microphone Setup:** Downloads the free Microsoft WHQL-signed **VB-Audio Virtual Cable** directly from `vb-audio.com`, verifies its digital Authenticode signature via Windows `WinVerifyTrust`, installs it silently under a single UAC prompt, and names the devices cleanly (**`PipeDown Microphone`** & **`PipeDown Internal Audio (Do Not Select)`**).
-2. **Pick Your Real Microphone:** Select your headset or desktop mic with a live decibel meter.
-3. **Read-Aloud My Voice Sample (6–15s):** Read a short prompt aloud (or shuffle prompts anytime) so `VoxLock v2` + `WeSpeaker CAM++` lock onto your voiceprint.
-4. **Optional Blocked Voice Sample:** Have someone else in the room speak loudly from their desk so PipeDown can hard-mute their single-talk transients, or click **Skip for Now**.
-5. **Ready for Discord & Games:** Windows automatically routes calls through **`PipeDown Microphone`** while PipeDown is running and restores your physical microphone on exit. Turn **OFF** Krisp inside Discord so your voice is not double-processed.
+1. **Install PipeDown Microphone:** Step 1 downloads the free WHQL-signed **VB-Audio Virtual Cable** strictly over HTTPS from `download.vb-audio.com`, verifies its Authenticode signature via Windows `WinVerifyTrust`, installs silently under one UAC prompt, and labels it cleanly as **`PipeDown Microphone`**.
+2. **Pick Your Real Mic:** Select your headset or desk mic with a live level check.
+3. **Choose Your Mode:** Click **`Use Any Voice Mode`** for zero-training shared-PC filtering, or record a **6–15s** sample for strict **`My Voice`** lock.
+4. **Optional Blocked Voice:** Record a nearby speaker so PipeDown clamps them to **`-∞ dB`** when you aren't talking — or skip for now.
+5. **Discord Tip:** Select **`PipeDown Microphone`** (or Default) in Discord and turn **OFF** Krisp noise suppression so your voice isn't filtered twice.
 
 ---
 
-## Key Capabilities
+## Privacy, Security & SmartScreen
 
-- **Zero-GPU Pure CPU Architecture (`VoxLock v2 INT8` + `48 kHz DeepFilterNet3` Hybrid + Real `AVX2/FMA`):**
-  - Runs 100% on your CPU using upstream **`VoxLock v2 INT8`** (`chunk_int8.onnx`, mixed INT8 LSTMs + FP32 STFT mask ops on ONNX Runtime `MLAS` AVX2/VNNI) paired with native **48 kHz `DeepFilterNet3`** (`df.dll`), eliminating all DirectML GPU contention, WDDM scheduling jitter, and ~80 MB of DirectML bloat.
-  - Real C# **`Avx2` + `Fma`** hardware intrinsics accelerate the double-mirrored circular-buffer **91-tap Kaiser polyphase resampler** (`>70 dB` stopband at 8 kHz), WOLA overlap-add, RMS energy, and `CAM++` 512-pt FFT / Mel / cosine similarity loops.
-  - **Power Saver When Quiet (10s):** Pauses neural inference after 10 seconds of room silence (`0%` CPU load, zero busy-spin threads), waking instantaneously via a `48 ms` pre-roll buffer with zero clipped first syllables.
-  - Includes toggleable **Smooth Audio in Heavy Games** (`60 ms` anti-stutter cushion vs `32 ms` low-latency) and **48 kHz Studio Voice Clarity (Hybrid)** modes in **Settings → System**.
-- **Gamer Voice Guard & Quick In-Game Controls:**
-  - **Quick `Mute Mic` (Cough / Privacy):** Clickless 1-click **`Mute Mic`** button on Home, System Tray, and global in-game shortcut silences your outbound microphone across Discord and every game at once (distinct from **Pause Filtering**).
-  - **Late-Night Whisper Boost:** 1-click **`Whisper`** button on the Home footer, System Tray, and global shortcut smoothly lifts quiet `-42 dBFS` late-night whispers up to clear Discord volume (`+20.5 dB` speech-gated lift + `2.65 kHz` articulation boost) without pumping room noise.
-  - **Loud Shout Tamer:** Fast `1.4 ms` shout limiter + dynamic `3 kHz` harshness ducking keeps hype callouts clear without blowing out teammates' ears or clipping `0 dBFS`.
-  - **Keyboard & Mouse Click Remover:** `3 ms`-lookahead transient de-clicker shaves sharp mechanical switch clacks riding inside your own active speech.
-- **Multi-Voice / Multi-Tone Blocklist & Smart Auto-Calibration:**
-  - **My Voice (Keep):** Ensembles a dynamic vocal-range mosaic (quiet, normal, and loud callouts) into `VoxLock v2` + `WeSpeaker CAM++` (`512-dim`) with live mic-mute & level coaching during the 6–15s read-aloud recording.
-  - **Blocked Voice (Mute — up to 4 slots):** Use **`+ Add`** to arm multiple vocal tones (casual speech + loud yelling) or up to 4 nearby speakers, clamping single-talk interference via a `16 ms`-lookahead half-cosine envelope (`5 ms` attack, `80 ms` release) to pure IEEE `0.0f` silence.
-  - **Auto-Tune Calibration & `.pipedown` Backup:** Automatically calculates optimal sensitivity and rejection thresholds from your enrolled profiles (with a 1-click **Auto-Tune** button in **Settings → Fine-Tune**) and exports/imports portable `.pipedown` profile backups in **Settings → System**.
-  - **Double-Talk Preservation & Sample-Aligned Crossfade:** Keeps full 48 kHz `DeepFilterNet3` clarity during single-talk and smoothly crossfades (`<= 1` sample aligned) to `VoxLock v2 INT8` during double-talk with zero unfiltered high-band room bleed.
-- **SHA-256-Verified GitHub Auto-Updater & System Tray Power Controls:** Checks `api.github.com/repos/houseofbugs/PipeDown/releases/latest` (toggleable in **Settings → System**) and validates `SHA256SUMS.txt` before applying 1-click silent updates, plus full preset/mic/clamp switching right from the dark system tray menu.
-- **Plain-English Apple-Inspired Dark Interface, Smooth VU Meters & 4-Band Custom Vocal EQ:**
-  - Compact Home window (`520×690`) written in everyday non-technical language with a **17-bar Live Voice Visualizer**, smooth VU-style meter ballistics, ~250 ms crossfading status pill, 3-way segmented presets, **Voices** card, echo-safe **`Listen`** auto-shutoff, and a 10-second **Compare Your Voice** (`Test`) sheet.
-  - **Voice Tone Presets & Custom EQ (`Settings → Sound`):** 1-click vocal styles (**`Natural`**, **`Warm Podcast`**, **`Crisp Callouts`**, **`Smooth & Deep`**) plus a collapsible **`Custom EQ (Advanced)`** 4-band vocal equalizer (**Warmth**, **Body / Mud**, **Clarity**, **Air & Sparkle**) + adjustable **De-Esser** and inline **`Listen`** toggle.
-  - In-window **Settings** (`Fine-Tune`, `Sound`, `Devices`, `Shortcuts`, `System`, `About`) with live voice-matching bars, microphone style presets (`Headset`, `Desk / USB`, `Podcast`, `Laptop`), global Raw Input pass-through shortcuts, and 1-click Windows Microphone Privacy fix detection.
-- **CoreAudio Crash-Recovery Journal, Boot Resilience & Local Diagnostic Logs:**
-  - Atomically journals your real microphone in `%LOCALAPPDATA%\PipeDown\last_mic_state.json` before switching defaults to `PipeDown Microphone`, restoring automatically on clean exit, unhandled faults, or next launch.
-  - Boot-resilient startup waits silently for your saved headset/USB mic and late-loading virtual cable without hijacking unrelated mics, retries transient WASAPI startup errors automatically, and re-asserts `PipeDown Microphone` during the 45-second boot settle window when enabled.
-  - Writes a 100% local, zero-audio rolling diagnostic log (`%LOCALAPPDATA%\PipeDown\pipedown.log`, 512 KB cap) with **View Log**, **Copy Report**, and pre-filled **Send ↗** GitHub Issue actions in **Settings → System** (automatically scrubbing Windows usernames and PC names).
-- **On-Demand Verified Virtual Driver:** No proprietary third-party virtual driver binaries are bundled in the repository or public releases. When missing, Step 1 downloads the official package strictly over HTTPS from `https://download.vb-audio.com/` only on explicit click and verifies both `WinVerifyTrust` and VB-Audio's publisher certificate before UAC elevation.
-
----
-
-## Isolation Presets
-
-| Preset | Engine Pipeline | Use Case |
-| :--- | :--- | :--- |
-| **Polite Nod** | 48 kHz `DeepFilterNet3` Hybrid + `68%` `VoxLock v2 INT8` + Dual-Speaker Clamp | Full 48 kHz vocal tone with light crosstalk isolation |
-| **Selective Hearing** *(Default)* | 48 kHz `DeepFilterNet3` Hybrid + `88%` `VoxLock v2 INT8` + Dual-Speaker Clamp | Full 48 kHz studio voice solo + crisp nearby voice rejection |
-| **Full Muzzle** | `100%` `VoxLock v2 INT8` + `Xiph RNNoise v0.2` + Hard Clamp | Maximum strict target-only isolation and aggressive silence clamping |
-
----
-
-## System Requirements
-
-- **OS:** Windows 10 or Windows 11 (64-bit / `x64`)
-- **CPU:** Modern x64 processor with AVX2 + FMA (zero GPU required — leaves 100% of your GPU free for games)
-- **Runtime:** None required for release binaries (`PipeDown_Setup.exe` and `PipeDown-Portable-win-x64.zip` are self-contained); `.NET 9 SDK` only if building from source
-
----
-
-## Windows SmartScreen Notice
-
-`PipeDown_Setup.exe` and `PipeDown.exe` are currently **unsigned** open-source builds, so Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch.
-
-To verify and run safely:
-1. Verify your download against **`SHA256SUMS.txt`** from the release page:
-   ```powershell
-   Get-FileHash .\PipeDown_Setup.exe -Algorithm SHA256
-   ```
-2. On the SmartScreen prompt, click **More info** → **Run anyway**, or compile directly from source below.
-
----
-
-## Privacy & Security
-
-- **100% Local Processing:** All audio capture, speaker embeddings, and local neural inference (`DeepFilterNet3`, `VoxLock v2 INT8`, `WeSpeaker CAM++`, and `Xiph RNNoise`) run strictly on your PC. Zero microphone audio or voiceprints ever leave your machine.
-- **Zero Telemetry:** No analytics, telemetry, or automatic background uploads. Local rolling diagnostics (`%LOCALAPPDATA%\PipeDown\pipedown.log`, 512 KB cap, zero audio data) stay strictly on disk unless you explicitly click **Copy Report** or **Send ↗** (which scrubs Windows usernames and PC names). You can disable automatic GitHub Releases update checks anytime under **Settings → System → Check for Updates Automatically**.
-- **SHA-256 & Authenticode Verified Downloads:** In-app updates strictly pin GitHub HTTPS hosts and validate `SHA256SUMS.txt` digests before running. Virtual cable installation only runs on explicit user click, enforces HTTPS pinning to `download.vb-audio.com`, and checks `WinVerifyTrust` Authenticode + VB-Audio publisher identity prior to elevation. See [SECURITY.md](SECURITY.md) for details.
+- **100% Local Processing:** Audio buffers, neural inference (`DeepFilterNet3`, `VoxLock v2 INT8`, `WeSpeaker CAM++`, `Xiph RNNoise`), and enrolled profiles never leave your PC.
+- **Zero Telemetry:** No analytics or background uploads. Rolling logs (`%LOCALAPPDATA%\PipeDown\pipedown.log`, 512 KB cap, zero audio) stay on disk unless you click **Copy Report** or **Send to GitHub ↗** (which scrubs Windows usernames and PC names, with atomic Win32 clipboard copy + Notepad fallback).
+- **Verified Auto-Updater:** Checks `https://api.github.com/repos/houseofbugs/PipeDown/releases/latest` (toggleable in `Settings → System`) and verifies `SHA256SUMS.txt` before applying updates.
+- **SmartScreen Notice:** Builds are unsigned open-source binaries. If Windows shows *"Windows protected your PC"*, verify your download hash and click **More info** → **Run anyway**:
+  ```powershell
+  Get-FileHash .\PipeDown_Setup.exe -Algorithm SHA256
+  ```
+See [SECURITY.md](SECURITY.md) for full details.
 
 ---
 
 ## FAQ
 
-- **What should I change in Discord or OBS?**
-  Select **`PipeDown Microphone`** (or `Default` while PipeDown is active) as your Input Device, and turn **OFF** Discord's built-in **Krisp** noise suppression and Automatic Gain Control so your voice isn't double-filtered.
-- **Is the virtual microphone safe with kernel anti-cheats (Vanguard, EAC, BattlEye)?**
-  Yes. PipeDown uses the Microsoft WHQL-signed **VB-Audio Virtual Cable** driver rather than unsigned open-source test-signing drivers, so Secure Boot stays enabled and anti-cheats remain happy.
-- **What happens if my headset unplugs or goes to sleep?**
-  PipeDown detects device state changes via `IMMNotificationClient`, outputs pure silence while waiting, and automatically rebinds when your mic wakes up — while preserving your CoreAudio restore journal in `%LOCALAPPDATA%\PipeDown\last_mic_state.json`.
-- **Do I need a dedicated GPU?**
-  No! PipeDown runs 100% on your CPU using ONNX Runtime `MLAS` AVX2/VNNI (`VoxLock v2 INT8`) + native 48 kHz `DeepFilterNet3` + C# `Avx2`/`Fma` DSP — leaving 100% of your graphics card free for games with zero GPU power wakeups.
+<details>
+  <summary><strong>Does PipeDown require a dedicated GPU?</strong></summary>
+  <p>No. Everything runs 100% on your CPU using ONNX Runtime <code>MLAS</code> AVX2/VNNI (<code>VoxLock v2 INT8</code>), native 48 kHz <code>DeepFilterNet3</code>, and C# <code>Avx2</code>/<code>Fma</code> intrinsics — leaving 100% of your GPU free for games.</p>
+</details>
+
+<details>
+  <summary><strong>Do I have to train a voice on a shared or guest PC?</strong></summary>
+  <p>No! New installs default straight to <strong>Any Voice · Shared PC</strong> mode, which strips fans, keyboards, clicks, and quieter room chatter immediately with zero recording.</p>
+</details>
+
+<details>
+  <summary><strong>What happens when PipeDown upgrades from v1.2.x?</strong></summary>
+  <p>If you already recorded <strong>My Voice</strong> on v1.2.x, PipeDown preserves your strict <strong>My Voice · Voice Lock</strong> mode automatically on first launch of v1.3.0. Unenrolled users land straight in <strong>Any Voice</strong> mode.</p>
+</details>
+
+<details>
+  <summary><strong>Is VB-Audio Virtual Cable safe with anti-cheats (Vanguard, EAC, BattlEye)?</strong></summary>
+  <p>Yes. PipeDown uses the Microsoft WHQL-signed VB-Audio Virtual Cable driver rather than unsigned test-signing drivers, keeping Secure Boot enabled and anti-cheats happy.</p>
+</details>
 
 ---
 
@@ -146,23 +157,19 @@ To verify and run safely:
 Requires **.NET 9 SDK** on Windows x64:
 
 ```powershell
-# Restore & build Release x64 with warnings as errors
+# Build Release x64 with warnings as errors
 dotnet build .\PipeDown.csproj -c Release -warnaserror
 
-# Run built-in AVX2/FMA + DeepFilterNet3 + VoxLock INT8 + Dual-Speaker Gate self-check
+# Run the 17-check automated DSP, Audio, Security, Hotkey & QA self-check suite
 Start-Process -FilePath .\bin\Release\net9.0-windows\win-x64\PipeDown.exe -ArgumentList "--check" -Wait -PassThru
 
-# Build public Portable ZIP, PipeDown_Setup.exe, and SHA256SUMS.txt into dist/
+# Package Portable ZIP, Inno Setup PipeDown_Setup.exe, and SHA256SUMS.txt into dist/
 powershell -ExecutionPolicy Bypass -File .\Installer\build_installer.ps1
 ```
 
-Outputs in `dist/`:
-- `dist/PipeDown_Setup.exe` — Single-file self-contained Windows x64 installer
-- `dist/PipeDown-Portable-win-x64.zip` — Self-contained portable release archive
-- `dist/SHA256SUMS.txt` — SHA-256 verification checksums
-
 ---
 
-## License & Credits
-
-Created by **[Timothy Hoogland](https://timothyhoogland.com)** and released under the [MIT License](LICENSE). Powered by [VoxLock](https://github.com/arbazsiddiqui/voxlock), [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet), [WeSpeaker](https://github.com/wenet-e2e/wespeaker), [Xiph RNNoise](https://github.com/xiph/rnnoise), [ONNX Runtime](https://github.com/microsoft/onnxruntime), and [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). See [CREDITS.md](CREDITS.md) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+<div align="center">
+  <sub>Created by <a href="https://timothyhoogland.com"><strong>Timothy Hoogland</strong></a> · <a href="LICENSE">MIT License</a> · Powered by <a href="https://github.com/Rikorose/DeepFilterNet">DeepFilterNet3</a>, <a href="https://github.com/arbazsiddiqui/voxlock">VoxLock</a>, <a href="https://github.com/wenet-e2e/wespeaker">WeSpeaker CAM++</a>, <a href="https://github.com/xiph/rnnoise">Xiph RNNoise</a> &amp; <a href="https://vb-audio.com/Cable/">VB-Audio Virtual Cable</a></sub><br />
+  <sub>See <a href="CREDITS.md">CREDITS.md</a> and <a href="THIRD_PARTY_NOTICES.txt">THIRD_PARTY_NOTICES.txt</a> for open-source notices.</sub>
+</div>

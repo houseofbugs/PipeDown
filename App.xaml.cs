@@ -570,6 +570,7 @@ public partial class App : System.Windows.Application
 
             // 5. Benchmark 1.0 second of Hybrid 48 kHz (DeepFilterNet3 + VoxLock v2 INT8 + CAM++ + DualSpeakerGate) streaming speed!
             var cfg = new FilterSettings();
+            cfg.UniversalVoiceMode = false;
             cfg.ApplyPreset(IsolationPreset.SelectiveHearing);
             cfg.Hybrid48kStudioMode = true;
             cfg.BlockedVoiceEnabled = true;
@@ -861,7 +862,7 @@ public partial class App : System.Windows.Application
             // 11. Verify atomic Win32 ClipboardHelper roundtrip & preserve existing user clipboard text
             {
                 bool savedPrev = ClipboardHelper.TryGetText(IntPtr.Zero, out string? prevClipboard);
-                const string probe = "PipeDown-Clipboard-Check-v1.2.4";
+                const string probe = "PipeDown-Clipboard-Check-v1.3.0";
                 bool wroteOk = ClipboardHelper.TrySetText(probe, IntPtr.Zero, out string? clipErr);
                 bool readOk = wroteOk && ClipboardHelper.TryGetText(IntPtr.Zero, out string? clipReadBack) && string.Equals(clipReadBack, probe, StringComparison.Ordinal);
                 if (savedPrev && !string.IsNullOrEmpty(prevClipboard))
@@ -873,6 +874,285 @@ public partial class App : System.Windows.Application
                     Log("[PipeDown Check] FAILED: ClipboardHelper atomic roundtrip failed!");
                     File.WriteAllText(reportPath, log.ToString());
                     return 25;
+                }
+            }
+
+            // 12. Verify Universal ("Any Voice") 48 kHz Zero-Enrollment Pipeline across PoliteNod / SelectiveHearing / FullMuzzle
+            {
+                using var uniProc = new VoiceIsolationProcessor();
+                bool allDfnActive = true;
+                var noiseRng = new Random(1337);
+                float[] noiseIn = new float[48000];
+                for (int i = 0; i < noiseIn.Length; i++)
+                    noiseIn[i] = (float)((noiseRng.NextDouble() * 2.0 - 1.0) * 0.045);
+
+                float[] uniOut = new float[256];
+                double uniNoiseOutSq = 0;
+                int uniNoiseSamples = 0;
+                foreach (var preset in new[] { IsolationPreset.PoliteNod, IsolationPreset.SelectiveHearing, IsolationPreset.FullMuzzle })
+                {
+                    var uSet = new FilterSettings
+                    {
+                        FilterEnabled = true,
+                        UniversalVoiceMode = true,
+                        EcoIdleGpuSleep = false,
+                        BlockedVoiceEnabled = false
+                    };
+                    uSet.ApplyPreset(preset);
+                    uniProc.UpdateSettings(uSet);
+
+                    for (int pos = 0; pos + 256 <= noiseIn.Length; pos += 256)
+                    {
+                        uniProc.Process(noiseIn.AsSpan(pos, 256), uniOut, 0.2f, 10f);
+                        if (preset == IsolationPreset.SelectiveHearing && pos >= 16384)
+                        {
+                            uniNoiseOutSq += SimdDsp.SumSquares(uniOut);
+                            uniNoiseSamples += 256;
+                        }
+                    }
+
+                    if (!uniProc.Telemetry.IsDeepFilterNetActive || !uniProc.Telemetry.IsUniversalModeActive)
+                        allDfnActive = false;
+                }
+
+                double noiseInRms = Math.Sqrt(SimdDsp.SumSquares(noiseIn.AsSpan(16384, uniNoiseSamples)) / uniNoiseSamples);
+                double noiseOutRms = Math.Sqrt(uniNoiseOutSq / Math.Max(1, uniNoiseSamples));
+                double uniNoiseAttenDb = 20.0 * Math.Log10((noiseInRms + 1e-9) / (noiseOutRms + 1e-9));
+
+                var selSet = new FilterSettings
+                {
+                    FilterEnabled = true,
+                    UniversalVoiceMode = true,
+                    EcoIdleGpuSleep = false,
+                    BlockedVoiceEnabled = false
+                };
+                selSet.ApplyPreset(IsolationPreset.SelectiveHearing);
+                uniProc.UpdateSettings(selSet);
+                for (int pos = 0; pos + 256 <= 48000; pos += 256)
+                    uniProc.Process(targetSpeech48k.AsSpan(pos, 256), uniOut, 0.2f, 10f);
+
+                bool uniSpeakingDetected = uniProc.Telemetry.IsUserSpeaking && uniProc.Telemetry.SpeakerStatus == LiveSpeakerStatus.TargetSpeaking;
+                Log($"[PipeDown Check] Universal Mode (0 enrolled): AllPresetsDfn={allDfnActive} | NoiseAtten={uniNoiseAttenDb:F1} dB (>=18 dB) | Speaking={uniSpeakingDetected}");
+                if (!allDfnActive || uniNoiseAttenDb < 18.0 || !uniSpeakingDetected)
+                {
+                    Log("[PipeDown Check] FAILED: Universal Any Voice 48 kHz pipeline check failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 26;
+                }
+
+                // 13. Verify Smart Close-Mic Distance Gate in Universal Mode
+                float[] closeVoice = SynthesizeVoice48k(1.0, baseF0: 210.0, formant1: 760.0, formant2: 2200.0, amp: 0.28f);
+                float[] farChatter = SynthesizeVoice48k(1.5, baseF0: 145.0, formant1: 520.0, formant2: 1650.0, amp: 0.008f);
+                var dgSet = new FilterSettings
+                {
+                    FilterEnabled = true,
+                    UniversalVoiceMode = true,
+                    EcoIdleGpuSleep = false,
+                    BlockedVoiceEnabled = false,
+                    CloseMicDistanceGate = 0.85f,
+                    NeuralVoiceIsolation = 0.88f,
+                    VoiceSmoothingAgc = 0.0f,
+                    SilenceCleanup = 0.0f,
+                    OutputGainDb = 0.0f
+                };
+                uniProc.UpdateSettings(dgSet);
+
+                for (int pos = 0; pos + 256 <= closeVoice.Length; pos += 256)
+                    uniProc.Process(closeVoice.AsSpan(pos, 256), uniOut, 0.2f, 10f);
+
+                float farGateGainMin = 1.0f;
+                for (int pos = 0; pos + 256 <= farChatter.Length; pos += 256)
+                {
+                    uniProc.Process(farChatter.AsSpan(pos, 256), uniOut, 0.2f, 10f);
+                    if (pos >= 32768)
+                        farGateGainMin = Math.Min(farGateGainMin, uniProc.Telemetry.DistanceGateGainLinear);
+                }
+
+                float recoveryGateGain = 0f;
+                for (int pos = 0; pos + 256 <= closeVoice.Length; pos += 256)
+                {
+                    uniProc.Process(closeVoice.AsSpan(pos, 256), uniOut, 0.2f, 10f);
+                    recoveryGateGain = uniProc.Telemetry.DistanceGateGainLinear;
+                }
+                double farGateAttenDb = -20.0 * Math.Log10(Math.Max(farGateGainMin, 1e-4f));
+                Log($"[PipeDown Check] Close-Mic Distance Gate: FarAtten={farGateAttenDb:F1} dB (>=10 dB) | RecoveryGain={recoveryGateGain:F2} (>=0.90)");
+                if (farGateAttenDb < 10.0 || recoveryGateGain < 0.90f)
+                {
+                    Log("[PipeDown Check] FAILED: Smart Close-Mic Distance Gate check failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 27;
+                }
+            }
+
+            // 14. Verify Blocked-Voice -inf dB single-talk clamp works in Universal Mode (with NO Target Voice enrolled!)
+            {
+                using var blkUniProc = new VoiceIsolationProcessor();
+                var blkSet = new FilterSettings
+                {
+                    FilterEnabled = true,
+                    UniversalVoiceMode = true,
+                    EcoIdleGpuSleep = false,
+                    BlockedVoiceEnabled = true,
+                    BlockedVoiceThreshold = 0.36f,
+                    CloseMicDistanceGate = 0.55f
+                };
+                blkUniProc.UpdateSettings(blkSet);
+                blkUniProc.LoadSavedProfiles(new NeuralVoiceEnrollment(), new SpeakerEmbeddingProfile(), blockedEnr.Embedding);
+
+                float[] blkOut = new float[256];
+                float blkMinTailPeak = float.MaxValue;
+                bool blkSawMuted = false;
+                for (int pass = 0; pass < 1; pass++)
+                {
+                    for (int pos = 0; pos + 256 <= 192000 && pos + 256 <= blockedDesk48k.Length; pos += 256)
+                    {
+                        blkUniProc.Process(blockedDesk48k.AsSpan(pos, 256), blkOut, 0.2f, 10f);
+                        if (pos >= 72000)
+                        {
+                            float pk = 0f;
+                            for (int k = 0; k < 256; k++)
+                                pk = Math.Max(pk, MathF.Abs(blkOut[k]));
+                            blkMinTailPeak = Math.Min(blkMinTailPeak, pk);
+                            if (blkUniProc.Telemetry.SpeakerStatus == LiveSpeakerStatus.BlockedMuted)
+                                blkSawMuted = true;
+                        }
+                    }
+                }
+                Log($"[PipeDown Check] Universal Blocked-Voice Clamp (No Target): MutedSeen={blkSawMuted} | MinTailPeak={blkMinTailPeak:E3} (Expected 0.000E+000)");
+                if (!blkSawMuted || blkMinTailPeak > 1e-6f)
+                {
+                    Log("[PipeDown Check] FAILED: Universal mode Blocked-Voice single-talk clamp failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 28;
+                }
+            }
+
+            // 15. Verify Universal Mode 10s 0% CPU Eco-Sleep & instant pre-roll wake
+            {
+                using var ecoUniProc = new VoiceIsolationProcessor();
+                ecoUniProc.UpdateSettings(new FilterSettings
+                {
+                    FilterEnabled = true,
+                    UniversalVoiceMode = true,
+                    EcoIdleGpuSleep = true,
+                    BlockedVoiceEnabled = false,
+                    VoiceSmoothingAgc = 0.0f
+                });
+                float[] quietHop = new float[256];
+                float[] ecoOut = new float[256];
+                for (int h = 0; h < 2000; h++) // ~10.67 s silence
+                    ecoUniProc.Process(quietHop, ecoOut, 0.2f, 10f);
+                bool uniSlept = ecoUniProc.Telemetry.IsEcoSleeping;
+
+                float wakeBurstPeak = 0f;
+                for (int pos = 0; pos + 256 <= 14400; pos += 256)
+                {
+                    ecoUniProc.Process(targetSpeech48k.AsSpan(pos, 256), ecoOut, 0.2f, 10f);
+                    for (int k = 0; k < 256; k++)
+                        wakeBurstPeak = Math.Max(wakeBurstPeak, MathF.Abs(ecoOut[k]));
+                }
+                bool uniWoke = !ecoUniProc.Telemetry.IsEcoSleeping;
+                Log($"[PipeDown Check] Universal Eco-Sleep (10s): Entered={uniSlept} | Woke={uniWoke} | WakePeak={wakeBurstPeak:F3} (>0.015)");
+                if (!uniSlept || !uniWoke || wakeBurstPeak <= 0.015f)
+                {
+                    Log("[PipeDown Check] FAILED: Universal mode Eco-Sleep or pre-roll wake failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 29;
+                }
+            }
+
+            // 16. Verify RnNoiseAiFilter 0-sample dry/wet phase alignment (no 10 ms comb-filter) & NaN/Infinity immunity
+            {
+                using var rnWet = new RnNoiseAiFilter();
+                using var rnDry = new RnNoiseAiFilter();
+                int rnLen = 48000;
+                float[] rnTest = new float[rnLen];
+                for (int i = 0; i < rnLen; i++)
+                {
+                    double t = i / 48000.0;
+                    bool burst = (t >= 0.45 && t < 0.53) || (t >= 0.64 && t < 0.70) || (t >= 0.78 && t < 0.87);
+                    rnTest[i] = burst ? targetSpeech48k[i] : targetSpeech48k[i] * 0.12f;
+                }
+                float[] wetOut = new float[rnLen];
+                float[] dryOut = new float[rnLen];
+                for (int pos = 0; pos + 256 <= rnLen; pos += 256)
+                {
+                    rnWet.Process(rnTest.AsSpan(pos, 256), wetOut.AsSpan(pos, 256), 1.0f);
+                    rnDry.Process(rnTest.AsSpan(pos, 256), dryOut.AsSpan(pos, 256), 0.02f);
+                }
+                int rnStart = (int)(0.42 * 48000);
+                int rnCorrLen = (int)(0.46 * 48000);
+                int rnBestLag = 0;
+                double rnBestCorr = double.NegativeInfinity;
+                for (int lag = -720; lag <= 720; lag++)
+                {
+                    double c = SimdDsp.DotProduct(wetOut.AsSpan(rnStart, rnCorrLen), dryOut.AsSpan(rnStart + lag, rnCorrLen));
+                    if (c > rnBestCorr) { rnBestCorr = c; rnBestLag = lag; }
+                }
+
+                // NaN / +-Infinity poisoning check
+                using var nanProc = new VoiceIsolationProcessor();
+                nanProc.UpdateSettings(new FilterSettings { FilterEnabled = true, UniversalVoiceMode = true, EcoIdleGpuSleep = false });
+                float[] poison = new float[256];
+                poison[10] = float.NaN;
+                poison[50] = float.PositiveInfinity;
+                poison[90] = float.NegativeInfinity;
+                float[] nanOut = new float[256];
+                nanProc.Process(poison, nanOut, 0.2f, 10f);
+                bool allFinite = true;
+                for (int i = 0; i < 12; i++)
+                {
+                    nanProc.Process(targetSpeech48k.AsSpan(i * 256, 256), nanOut, 0.2f, 10f);
+                    for (int k = 0; k < 256; k++)
+                    {
+                        if (!float.IsFinite(nanOut[k]))
+                            allFinite = false;
+                    }
+                }
+                Log($"[PipeDown Check] RNNoise Dry/Wet Lag={rnBestLag} samples (Expected |lag|<=2) | NaN/Inf Immunity={allFinite}");
+                if (Math.Abs(rnBestLag) > 2 || !allFinite)
+                {
+                    Log("[PipeDown Check] FAILED: RNNoise dry/wet phase alignment or NaN/Infinity immunity failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 30;
+                }
+            }
+
+            // 17. Verify Hold-to-Mute / Hold-to-Talk HotkeyReleased lifecycle, ToggleVoiceMode binding & GetMicEndpointHealth safety
+            {
+                using var hkHold = new GlobalHotkeyManager();
+                var pressedList = new List<HotkeyAction>();
+                var releasedList = new List<HotkeyAction>();
+                hkHold.HotkeyPressed += a => pressedList.Add(a);
+                hkHold.HotkeyReleased += a => releasedList.Add(a);
+                hkHold.ApplyBindings("Ctrl+M", "Prior", "Next", "Ctrl+Shift+P", "Ctrl+Alt+V", "Ctrl+Shift+W", "Ctrl+Shift+U");
+                bool countOk = hkHold.ActiveBindingCount == 7;
+
+                // Hold 'V' (0x56) with Ctrl+Alt across repeated auto-repeat ticks, then release modifiers BEFORE 'V'
+                hkHold.SimulateKeyTransitionForSelfCheck(0x56, isBreak: false, GlobalHotkeyManager.MOD_CONTROL | GlobalHotkeyManager.MOD_ALT, 1000);
+                hkHold.SimulateKeyTransitionForSelfCheck(0x56, isBreak: false, GlobalHotkeyManager.MOD_CONTROL | GlobalHotkeyManager.MOD_ALT, 3500); // > 1.5s hold!
+                hkHold.SimulateKeyTransitionForSelfCheck(0x56, isBreak: true, 0, 4000); // mods released first!
+
+                // ToggleVoiceMode ('U' = 0x55 with Ctrl+Shift)
+                hkHold.SimulateKeyTransitionForSelfCheck(0x55, isBreak: false, GlobalHotkeyManager.MOD_CONTROL | GlobalHotkeyManager.MOD_SHIFT, 4200);
+                hkHold.SimulateKeyTransitionForSelfCheck(0x55, isBreak: true, 0, 4300);
+                hkHold.ApplyBindings("", "", "", "", "", "", "");
+
+                var nullHealth = AudioDeviceManager.GetMicEndpointHealth(null, null);
+                bool holdOk = countOk &&
+                              pressedList.Count == 2 &&
+                              pressedList[0] == HotkeyAction.ToggleMicMute &&
+                              pressedList[1] == HotkeyAction.ToggleVoiceMode &&
+                              releasedList.Count == 2 &&
+                              releasedList[0] == HotkeyAction.ToggleMicMute &&
+                              releasedList[1] == HotkeyAction.ToggleVoiceMode &&
+                              !nullHealth.IsAvailable;
+                Log($"[PipeDown Check] Hotkey Hold/Release & 7-Slot Lifecycle={holdOk} (Pressed={pressedList.Count}, Released={releasedList.Count}) | MicHealthNullSafe={!nullHealth.IsAvailable}");
+                if (!holdOk)
+                {
+                    Log("[PipeDown Check] FAILED: Hotkey Hold/Release lifecycle or ToggleVoiceMode binding failed!");
+                    File.WriteAllText(reportPath, log.ToString());
+                    return 31;
                 }
             }
 

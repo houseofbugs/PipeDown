@@ -13,6 +13,17 @@ public sealed class AudioDeviceInfo
     public override string ToString() => IsDefault ? $"{Name} (Default)" : Name;
 }
 
+public readonly record struct MicEndpointHealth(
+    bool IsAvailable,
+    bool PhysicalMuted,
+    float PhysicalVolumeScalar,
+    bool VirtualMicMuted,
+    float VirtualMicVolumeScalar)
+{
+    public bool NeedsAttention =>
+        IsAvailable && (PhysicalMuted || PhysicalVolumeScalar < 0.45f || VirtualMicMuted || VirtualMicVolumeScalar < 0.50f);
+}
+
 public static class AudioDeviceManager
 {
     public const string PipeDownMicName = "PipeDown Microphone";
@@ -224,6 +235,167 @@ public static class AudioDeviceManager
         finally
         {
             Marshal.ReleaseComObject(dev);
+        }
+    }
+
+    public static MicEndpointHealth GetMicEndpointHealth(string? physicalMicId, string? virtualCaptureMicId)
+    {
+        try
+        {
+            bool physOk = TryReadEndpointVolume(physicalMicId, out bool physMuted, out float physVol);
+            if (!physOk)
+                return default;
+
+            bool virtOk = TryReadEndpointVolume(virtualCaptureMicId, out bool virtMuted, out float virtVol);
+            return new MicEndpointHealth(
+                IsAvailable: true,
+                PhysicalMuted: physMuted,
+                PhysicalVolumeScalar: physVol,
+                VirtualMicMuted: virtOk && virtMuted,
+                VirtualMicVolumeScalar: virtOk ? virtVol : 1.0f);
+        }
+        catch
+        {
+            return default;
+        }
+    }
+
+    public static bool RepairMicVolumeAndMute(string? physicalMicId, string? virtualCaptureMicId, float targetPhysicalScalar = 0.92f)
+    {
+        bool changed = false;
+        try
+        {
+            if (TryReadEndpointVolume(physicalMicId, out bool physMuted, out float physVol))
+            {
+                if (physMuted)
+                    changed |= TryWriteEndpointMute(physicalMicId, false);
+                if (physVol < 0.55f)
+                    changed |= TryWriteEndpointVolume(physicalMicId, Math.Clamp(targetPhysicalScalar, 0.55f, 1.0f));
+            }
+
+            if (!string.IsNullOrWhiteSpace(virtualCaptureMicId) &&
+                TryReadEndpointVolume(virtualCaptureMicId, out bool virtMuted, out float virtVol))
+            {
+                if (virtMuted)
+                    changed |= TryWriteEndpointMute(virtualCaptureMicId, false);
+                if (virtVol < 0.85f)
+                    changed |= TryWriteEndpointVolume(virtualCaptureMicId, 1.0f);
+            }
+        }
+        catch { }
+
+        return changed;
+    }
+
+    private static bool TryReadEndpointVolume(string? deviceId, out bool muted, out float scalarVolume)
+    {
+        muted = false;
+        scalarVolume = 1.0f;
+        if (string.IsNullOrWhiteSpace(deviceId))
+            return false;
+
+        IMMDevice? dev = GetNativeDeviceById(deviceId);
+        if (dev == null)
+            return false;
+
+        object? volObj = null;
+        try
+        {
+            Guid iidVol = WasapiGuids.IID_IAudioEndpointVolume;
+            if (dev.Activate(ref iidVol, NativeMethods.CLSCTX_ALL, IntPtr.Zero, out volObj) != 0 ||
+                volObj is not IAudioEndpointVolume epVol)
+            {
+                return false;
+            }
+
+            if (epVol.GetMute(out bool m) != 0)
+                return false;
+            if (epVol.GetMasterVolumeLevelScalar(out float v) != 0)
+                return false;
+
+            muted = m;
+            scalarVolume = Math.Clamp(v, 0f, 1f);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (volObj != null)
+            {
+                try { Marshal.ReleaseComObject(volObj); } catch { }
+            }
+            try { Marshal.ReleaseComObject(dev); } catch { }
+        }
+    }
+
+    private static bool TryWriteEndpointMute(string? deviceId, bool muted)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+            return false;
+
+        IMMDevice? dev = GetNativeDeviceById(deviceId);
+        if (dev == null)
+            return false;
+
+        object? volObj = null;
+        try
+        {
+            Guid iidVol = WasapiGuids.IID_IAudioEndpointVolume;
+            if (dev.Activate(ref iidVol, NativeMethods.CLSCTX_ALL, IntPtr.Zero, out volObj) != 0 ||
+                volObj is not IAudioEndpointVolume epVol)
+            {
+                return false;
+            }
+            return epVol.SetMute(muted, IntPtr.Zero) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (volObj != null)
+            {
+                try { Marshal.ReleaseComObject(volObj); } catch { }
+            }
+            try { Marshal.ReleaseComObject(dev); } catch { }
+        }
+    }
+
+    private static bool TryWriteEndpointVolume(string? deviceId, float scalarVolume)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+            return false;
+
+        IMMDevice? dev = GetNativeDeviceById(deviceId);
+        if (dev == null)
+            return false;
+
+        object? volObj = null;
+        try
+        {
+            Guid iidVol = WasapiGuids.IID_IAudioEndpointVolume;
+            if (dev.Activate(ref iidVol, NativeMethods.CLSCTX_ALL, IntPtr.Zero, out volObj) != 0 ||
+                volObj is not IAudioEndpointVolume epVol)
+            {
+                return false;
+            }
+            return epVol.SetMasterVolumeLevelScalar(Math.Clamp(scalarVolume, 0f, 1f), IntPtr.Zero) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (volObj != null)
+            {
+                try { Marshal.ReleaseComObject(volObj); } catch { }
+            }
+            try { Marshal.ReleaseComObject(dev); } catch { }
         }
     }
 

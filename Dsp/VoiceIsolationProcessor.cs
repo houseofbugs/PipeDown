@@ -31,6 +31,8 @@ public struct RealtimeTelemetry
     public float LatencyMs;
     public float InferenceMs;
     public bool IsEcoSleeping;
+    public bool IsUniversalModeActive;
+    public float DistanceGateGainLinear;
 }
 
 /// <summary>
@@ -83,6 +85,15 @@ public sealed class VoiceIsolationProcessor : IDisposable
     private bool _wasTseRunning;
     private bool _wasDfnAvailable;
     private bool _wasRnRunning;
+    private bool _wasUniversalMode;
+
+    // Universal ("Any Voice") 10s Eco-Sleep & Smart Close-Mic Distance Gate
+    private const int UniEcoSleepThresholdHops = 1875; // ~10.0 s at 256 samples / 48 kHz
+    private int _uniSilentHops;
+    private bool _uniEcoSleeping;
+    private float _nearFieldVoiceRefDb = -25.0f;
+    private int _nearFieldHoldHops;
+    private float _distanceGateGain = 1.0f;
 
     private readonly float[] _delayedInputRmsRing = new float[32];
     private int _rmsRingPos;
@@ -486,11 +497,19 @@ public sealed class VoiceIsolationProcessor : IDisposable
 
         for (int i = 0; i < input.Length; i++)
         {
-            float raw = input[i];
+            float raw = float.IsFinite(input[i]) ? input[i] : 0f;
 
             float hp = _hpB0 * raw + _hpB1 * _hpX1 + _hpB2 * _hpX2 + _hpA1 * _hpY1 + _hpA2 * _hpY2;
-            _hpX2 = _hpX1; _hpX1 = raw;
-            _hpY2 = _hpY1; _hpY1 = hp;
+            if (!float.IsFinite(hp))
+            {
+                _hpX1 = _hpX2 = _hpY1 = _hpY2 = 0f;
+                hp = 0f;
+            }
+            else
+            {
+                _hpX2 = _hpX1; _hpX1 = raw;
+                _hpY2 = _hpY1; _hpY1 = hp;
+            }
 
             _rawHop[_hopFill] = raw;
             _inHop[_hopFill] = hp;
@@ -546,11 +565,62 @@ public sealed class VoiceIsolationProcessor : IDisposable
         }
 
         bool active = settings.FilterEnabled && !_isRecordingEnrollment;
-        bool tseRunning = active && _tseEngine.IsModelLoaded && _tseEngine.IsEnrolled && settings.NeuralVoiceIsolation > 0.01f;
+        bool universalMode = settings.UniversalVoiceMode;
+        bool tseRunning = active && !universalMode && _tseEngine.IsModelLoaded && _tseEngine.IsEnrolled && settings.NeuralVoiceIsolation > 0.01f;
         bool isFullMuzzleLock = settings.ActivePreset == IsolationPreset.FullMuzzle || settings.UseHardMaxMask;
-        bool dfnAvailable = active && _dfn3.IsNativeLoaded && settings.Hybrid48kStudioMode && !isFullMuzzleLock;
+        bool dfnAvailable = active && _dfn3.IsNativeLoaded && (universalMode || (settings.Hybrid48kStudioMode && !isFullMuzzleLock));
         bool rnRunning = active && settings.AiRnNoiseEnabled && _rnNoise.IsNativeLoaded && settings.AiRnNoiseStrength > 0.01f;
         bool blockedGateActive = active && settings.BlockedVoiceEnabled && _camEncoder.HasBlockedProfile;
+
+        if (universalMode != _wasUniversalMode)
+        {
+            _uniSilentHops = 0;
+            _uniEcoSleeping = false;
+            _distanceGateGain = 1.0f;
+            _nearFieldHoldHops = 0;
+            _wasUniversalMode = universalMode;
+            _dualGate.Reset();
+            _tseEngine.ResetStreamAlignment();
+            _dfn3.ResetStreamAlignment();
+            Array.Clear(_dfnAlignRing, 0, _dfnAlignRing.Length);
+            _dfnAlignWrite = 0;
+        }
+
+        // Universal 10s 0% CPU Eco-Sleep when VoxLock is not active (Any Voice mode or unenrolled)
+        if (active && !tseRunning && settings.EcoIdleGpuSleep)
+        {
+            float wakeDb = settings.WhisperBoostEnabled ? -58.5f : -53.0f;
+            if (inputDb < wakeDb - 1.5f)
+            {
+                _uniSilentHops++;
+                if (_uniSilentHops >= UniEcoSleepThresholdHops)
+                    _uniEcoSleeping = true;
+            }
+            else if (inputDb >= wakeDb)
+            {
+                _uniSilentHops = 0;
+                _uniEcoSleeping = false;
+            }
+        }
+        else
+        {
+            _uniSilentHops = 0;
+            _uniEcoSleeping = false;
+        }
+
+        bool effectiveEcoSleeping = tseRunning ? _tseEngine.IsEcoSleeping : _uniEcoSleeping;
+
+        // Dynamically tune DeepFilterNet3 attenuation limit & perceptual post-filter for Universal Mode
+        if (universalMode || !tseRunning)
+        {
+            float uniAttenDb = isFullMuzzleLock ? 65.0f : (14.0f + 38.0f * settings.NeuralVoiceIsolation);
+            float uniBeta = isFullMuzzleLock ? 0.025f : (settings.NeuralVoiceIsolation > 0.75f ? 0.010f : 0.0f);
+            _dfn3.ConfigureDynamicProfile(uniAttenDb, uniBeta);
+        }
+        else
+        {
+            _dfn3.ConfigureDynamicProfile(26.0f, 0.0f);
+        }
 
         // Keep multirate / frame rings strictly phase-locked across enrollment, pause, or Full Muzzle transitions
         bool enteringHybridPair = (tseRunning && dfnAvailable) && !(_wasTseRunning && _wasDfnAvailable);
@@ -610,13 +680,18 @@ public sealed class VoiceIsolationProcessor : IDisposable
         }
         else
         {
-            _tseEngine.Process48k(cleanIn, voxStage, 0f, false, _camEncoder, ecoIdleEnabled: false, whisperMode: settings.WhisperBoostEnabled);
+            // Skip 16 kHz decimation entirely in Any Voice mode when no Blocked Voice profile is active
+            CamPlusPlusEncoder? camTap = (universalMode && !blockedGateActive) ? null : _camEncoder;
+            _tseEngine.Process48k(cleanIn, voxStage, 0f, false, camTap, ecoIdleEnabled: false, whisperMode: settings.WhisperBoostEnabled);
         }
 
-        // Stage 1B: Native 48 kHz DeepFilterNet3 (full 24 kHz Nyquist single-talk path) + sample-accurate alignment
+        // Stage 1B: Native 48 kHz DeepFilterNet3 (full 24 kHz Nyquist single-talk / Universal path) + sample-accurate alignment
         if (dfnAvailable)
         {
-            _dfn3.Process(cleanIn, dfnStage, strength: 1.0f, ecoSleeping: _tseEngine.IsEcoSleeping, whisperMode: settings.WhisperBoostEnabled);
+            float dfnStrength = universalMode
+                ? (settings.NeuralVoiceIsolation <= 0.01f ? 0f : Math.Clamp(0.35f + 0.65f * settings.NeuralVoiceIsolation, 0f, 1f))
+                : 1.0f;
+            _dfn3.Process(cleanIn, dfnStage, strength: dfnStrength, ecoSleeping: effectiveEcoSleeping, whisperMode: settings.WhisperBoostEnabled);
 
             if (tseRunning)
             {
@@ -686,10 +761,65 @@ public sealed class VoiceIsolationProcessor : IDisposable
         float rmsPreGate = MathF.Sqrt(SimdDsp.SumSquares(stage2) / HopSize);
         float preGateDb = 20f * MathF.Log10(rmsPreGate + 1e-7f);
 
-        // Stage 3: Dual-Speaker Cosine Similarity Gate (16 ms lookahead, 5 ms attack -> exact 0.0f / -inf dB clamp, 80 ms release)
+        // Smart Close-Mic Distance Gate (Any Voice / Universal mode)
         float sTarget = _camEncoder.LiveTargetSimilarity;
         float sBlocked = _camEncoder.LiveBlockedSimilarity;
+        float dfnSnr = _dfn3.LastLocalSnrDb;
+        bool universalNearFieldSpeech = false;
 
+        if (universalMode && active)
+        {
+            bool blockedDominating = blockedGateActive && sBlocked >= settings.BlockedVoiceThreshold;
+            if (preGateDb > -36.0f && dfnSnr >= 5.0f && !blockedDominating)
+            {
+                float refAlpha = preGateDb > _nearFieldVoiceRefDb ? 0.06f : 0.0025f;
+                _nearFieldVoiceRefDb = Math.Clamp(_nearFieldVoiceRefDb + (preGateDb - _nearFieldVoiceRefDb) * refAlpha, -35.0f, -10.0f);
+            }
+
+            float distStrength = Math.Clamp(settings.CloseMicDistanceGate, 0f, 1f);
+            float relMarginDb = 24.5f - 12.5f * distStrength;
+            float closeCutDb = settings.WhisperBoostEnabled
+                ? Math.Clamp(_nearFieldVoiceRefDb - relMarginDb - 9.0f, -59f, -43f)
+                : Math.Clamp(_nearFieldVoiceRefDb - relMarginDb, -53f, -29f);
+            float minSnrDb = settings.WhisperBoostEnabled ? -4.5f : (0.5f + 2.5f * distStrength);
+
+            bool closeSpeechNow = preGateDb >= closeCutDb &&
+                                  (dfnSnr >= minSnrDb || preGateDb >= _nearFieldVoiceRefDb - 7.0f || !_dfn3.IsNativeLoaded);
+            if (closeSpeechNow)
+                _nearFieldHoldHops = 36; // ~192 ms syllable-tail hangover
+            else if (_nearFieldHoldHops > 0)
+                _nearFieldHoldHops--;
+
+            universalNearFieldSpeech = closeSpeechNow || (_nearFieldHoldHops > 0 && preGateDb > (settings.WhisperBoostEnabled ? -61f : -53f));
+
+            if (distStrength > 0.02f)
+            {
+                float targetDistGain = 1.0f;
+                if (!universalNearFieldSpeech && preGateDb < closeCutDb)
+                {
+                    float depth = Math.Clamp((closeCutDb - preGateDb) / 9.5f, 0f, 1f);
+                    targetDistGain = 1.0f - depth * (0.94f * distStrength);
+                }
+
+                for (int i = 0; i < HopSize; i++)
+                {
+                    float rate = targetDistGain > _distanceGateGain ? 0.020f : 0.00075f;
+                    _distanceGateGain += (targetDistGain - _distanceGateGain) * rate;
+                    stage2[i] *= _distanceGateGain;
+                }
+            }
+            else
+            {
+                _distanceGateGain = 1.0f;
+            }
+        }
+        else
+        {
+            _distanceGateGain = 1.0f;
+        }
+
+        // Stage 3: Dual-Speaker Cosine Similarity Gate (16 ms lookahead, 5 ms attack -> exact 0.0f / -inf dB clamp, 80 ms release)
+        bool hasTargetVoiceLock = !universalMode && (_tseEngine.IsEnrolled || _camEncoder.HasTargetProfile);
         _dualGate.ProcessHop48k(
             stage2,
             active,
@@ -700,7 +830,9 @@ public sealed class VoiceIsolationProcessor : IDisposable
             settings.BlockedVoiceThreshold,
             preGateDb,
             _tseEngine.LastTargetSpeechRatio,
-            settings.WhisperBoostEnabled);
+            settings.WhisperBoostEnabled,
+            hasTargetVoiceLock,
+            universalNearFieldSpeech);
 
         float rmsPostGate = MathF.Sqrt(SimdDsp.SumSquares(stage2) / HopSize);
         float postGateDb = 20f * MathF.Log10(rmsPostGate + 1e-7f);
@@ -835,7 +967,9 @@ public sealed class VoiceIsolationProcessor : IDisposable
             CpuUsagePercent = cpuLoadPercent,
             LatencyMs = baseLatencyMs + (tseRunning ? 74f : (dfnAvailable ? 40f : 0f)) + 19f + (rnRunning ? 10f : 0f),
             InferenceMs = _tseEngine.AvgStepInferenceMs,
-            IsEcoSleeping = _tseEngine.IsEcoSleeping
+            IsEcoSleeping = effectiveEcoSleeping,
+            IsUniversalModeActive = universalMode,
+            DistanceGateGainLinear = _distanceGateGain
         };
     }
 
