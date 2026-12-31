@@ -46,6 +46,7 @@ jobs:
         with:
           path: Linux/Native
           key: linux-native-dsp-ubuntu2204-df0.5.6-rn0.2-${{ hashFiles('Linux/Packaging/build_native_libs.sh') }}
+          save-always: true
 
       - name: Build native Linux DSP libraries (libdf.so & librnnoise.so)
         if: steps.cache-native.outputs.cache-hit != 'true'

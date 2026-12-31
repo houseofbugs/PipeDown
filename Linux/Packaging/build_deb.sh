@@ -45,7 +45,7 @@ PORTABLE_DIR="${STAGE_ROOT}/portable/PipeDown"
 mkdir -p "${PUBLISH_DIR}" "${OUT_DIST}" "${PORTABLE_DIR}"
 
 echo "=== Publishing self-contained linux-x64 binary ==="
-dotnet restore "${CSPROJ}"
+dotnet restore "${CSPROJ}" -r linux-x64 -p:SelfContained=true
 dotnet build "${CSPROJ}" -c Release -r linux-x64 --no-restore -warnaserror \
     -p:Version="${RAW_VERSION}" \
     -p:InformationalVersion="${RAW_VERSION}"
@@ -53,7 +53,6 @@ dotnet publish "${CSPROJ}" \
     -c Release \
     -r linux-x64 \
     --self-contained true \
-    --no-restore \
     -p:Version="${RAW_VERSION}" \
     -p:InformationalVersion="${RAW_VERSION}" \
     -p:DebugType=None \
