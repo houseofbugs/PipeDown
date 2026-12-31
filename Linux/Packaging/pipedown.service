@@ -1,0 +1,14 @@
+[Unit]
+Description=PipeDown 48 kHz AI Voice Isolator (Headless Daemon)
+After=pipewire-pulse.service pulseaudio.service sound.target
+Wants=pipewire-pulse.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/pipedown --headless
+ExecStop=/usr/bin/pipedown --quit
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

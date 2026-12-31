@@ -1,0 +1,139 @@
+name: Release Linux Beta (.deb Pre-Release)
+
+on:
+  push:
+    tags:
+      - 'v*-linux-beta*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Linux beta pre-release tag (e.g. v1.3.0-linux-beta.1)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux-beta:
+    # Build on Ubuntu 22.04 (glibc 2.35) for maximum downstream Debian/Ubuntu compatibility
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Validate Linux beta tag
+        id: meta
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}"
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-linux-beta(\.[0-9]+)?$ ]]; then
+            echo "ERROR: Tag '${TAG}' must match vX.Y.Z-linux-beta.N (e.g. v1.3.0-linux-beta.1)." >&2
+            exit 1
+          fi
+          RAW_VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${RAW_VER}" >> "$GITHUB_OUTPUT"
+          echo "Validated Linux beta release tag ${TAG} (version=${RAW_VER})"
+
+      - name: Install native build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential autoconf automake libtool pkg-config \
+            libpulse0 pulseaudio-utils libfontconfig1 libx11-6 libice6 libsm6 \
+            python3-pil dpkg-dev
+
+      - name: Cache compiled native Linux DSP libraries (libdf.so & librnnoise.so)
+        id: cache-native
+        uses: actions/cache@v4
+        with:
+          path: Linux/Native
+          key: linux-native-dsp-ubuntu2204-df0.5.6-rn0.2-${{ hashFiles('Linux/Packaging/build_native_libs.sh') }}
+
+      - name: Build native Linux DSP libraries (libdf.so & librnnoise.so)
+        if: steps.cache-native.outputs.cache-hit != 'true'
+        run: |
+          chmod +x Linux/Packaging/build_native_libs.sh
+          bash Linux/Packaging/build_native_libs.sh
+
+      - name: Build, self-check (--check), and package Linux .deb + portable .tar.gz
+        env:
+          PIPEDOWN_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          chmod +x Linux/Packaging/build_deb.sh
+          bash Linux/Packaging/build_deb.sh
+
+      - name: End-to-end .deb install, installed --check & uninstall smoke test
+        run: |
+          DEB_FILE="$(ls Linux/dist/pipedown_*_amd64.deb | head -n 1)"
+          echo "deb_file=${DEB_FILE}" >> "$GITHUB_ENV"
+          echo "deb_name=$(basename "${DEB_FILE}")" >> "$GITHUB_ENV"
+          dpkg-deb --info "${DEB_FILE}"
+          sudo apt-get install -y "./${DEB_FILE}"
+          /usr/bin/pipedown --version
+          /usr/bin/pipedown --check
+          sudo apt-get remove -y pipedown
+          echo "End-to-end .deb install, --check, and uninstall smoke test PASSED."
+
+      - name: Publish Linux Beta GitHub Pre-Release (Windows Latest stays untouched)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          DEB_PATH="${{ env.deb_file }}"
+          DEB_NAME="${{ env.deb_name }}"
+          TAR_PATH="Linux/dist/PipeDown-Portable-linux-x64.tar.gz"
+          SUMS_PATH="Linux/dist/SHA256SUMS.txt"
+
+          NOTES_FILE="${RUNNER_TEMP}/linux_beta_notes.md"
+          cat > "${NOTES_FILE}" <<EONOTES
+          ## PipeDown Linux Beta (${TAG})
+
+          > **Linux-Only Beta Pre-Release:** Brings the full PipeDown v1.3.0 48 kHz AI voice isolation & room-voice blocking engine to Linux (Ubuntu 22.04/24.04+, Debian 12+, Linux Mint, Pop!_OS, and portable x64 Linux). The Windows \`v1.3.0\` release remains untouched as the latest stable release.
+
+          ### What's Included
+          - **Full 48 kHz Hybrid AI Engine (100% CPU AVX2/VNNI, 0% GPU):** Native \`DeepFilterNet3\` (\`libdf.so\`), \`VoxLock v2 INT8\`, \`WeSpeaker CAM++\`, \`Xiph RNNoise\` (\`librnnoise.so\`), 91-tap Kaiser SIMD DSP, 3 ms Keyboard Click Shaver, Late-Night Whisper Boost, Loud Shout Tamer, and 4-Band Studio EQ.
+          - **Zero-Driver PipeWire / PulseAudio Virtual Mic:** Automatically creates user-space **\`PipeDown Microphone\`** (recognized by Discord, Steam, OBS, and WebRTC) and cleanly restores your real microphone on exit or crash recovery.
+          - **Native Linux Desktop GUI + Tray + Mini Bar:** Avalonia dark UI with live 17-bar visualizer, always-on-top Mini Bar, System Tray menu, Linux Mic Health Auto-Fix, and \`.pipedown\` backup compatibility with Windows.
+          - **Power-User CLI, Wayland Shortcuts & Headless Daemon:**
+            - Control PipeDown instantly from GNOME/KDE/Hyprland/Sway/i3 shortcuts via \`pipedown --toggle-mute\`, \`pipedown --toggle-mode\`, \`pipedown --toggle-filter\`, \`pipedown --toggle-whisper\`, \`pipedown --preset selective\`, and \`pipedown --status\`.
+            - Run headless without a GUI via \`pipedown --headless\` or \`systemctl --user enable --now pipedown\`.
+            - Verify all 17 DSP, ONNX, native library, and IPC checks locally with \`pipedown --check\`.
+
+          ### Quick Install (Ubuntu / Debian / Mint / Pop!_OS)
+          \`\`\`bash
+          # 1. Verify SHA-256 checksum
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+
+          # 2. Install the .deb package (no .NET runtime install required)
+          sudo apt install ./${DEB_NAME}
+
+          # 3. Launch PipeDown (or pick "PipeDown" from your app launcher)
+          pipedown
+          \`\`\`
+
+          ### Discord Tip
+          In **Discord -> Settings -> Voice & Video**, choose **\`PipeDown Microphone\`** (or Default) as your Input Device and disable Discord's Krisp noise suppression so your voice isn't double-filtered.
+
+          ### Downloads
+          | File | Description |
+          | :--- | :--- |
+          | **\`${DEB_NAME}\`** *(Recommended)* | Self-contained Debian/Ubuntu x64 package (built on glibc 2.35 for Ubuntu 22.04+, Debian 12+, Mint, Pop!_OS) |
+          | **\`PipeDown-Portable-linux-x64.tar.gz\`** | Self-contained portable Linux x64 archive for Arch, Fedora, NixOS, etc. (run \`./pipedown.sh\`) |
+          | **\`SHA256SUMS.txt\`** | SHA-256 verification checksums for both Linux packages |
+          EONOTES
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${DEB_PATH}" "${TAR_PATH}" "${SUMS_PATH}" --clobber
+            gh release edit "${TAG}" --title "PipeDown ${TAG}" --notes-file "${NOTES_FILE}" --prerelease
+          else
+            gh release create "${TAG}" "${DEB_PATH}" "${TAR_PATH}" "${SUMS_PATH}" \
+              --title "PipeDown ${TAG}" \
+              --notes-file "${NOTES_FILE}" \
+              --prerelease
+          fi

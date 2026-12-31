@@ -1,0 +1,77 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>PipeDown</AssemblyName>
+    <RootNamespace>PipeDown</RootNamespace>
+    <Version>1.3.0-linux-beta.1</Version>
+    <AssemblyVersion>1.3.0.0</AssemblyVersion>
+    <FileVersion>1.3.0.0</FileVersion>
+    <InformationalVersion>1.3.0-linux-beta.1</InformationalVersion>
+    <Product>PipeDown</Product>
+    <Authors>Timothy Hoogland</Authors>
+    <Company>Timothy Hoogland</Company>
+    <Description>Local Linux 48 kHz AI Voice Isolator and Room-Voice Blocker (PipeWire / PulseAudio)</Description>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="Packaging\**" />
+    <Compile Remove="build_native_tmp\**" />
+    <Compile Remove="dist\**" />
+    <None Remove="Packaging\**" />
+    <None Remove="build_native_tmp\**" />
+    <None Remove="dist\**" />
+  </ItemGroup>
+
+  <!-- Share 100% of the cross-platform DSP & storage code directly from the main repo with zero duplication -->
+  <ItemGroup>
+    <Compile Include="..\Dsp\*.cs" Link="Dsp\%(Filename)%(Extension)" />
+    <Compile Include="..\Services\AppStorage.cs" Link="Services\AppStorage.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.20.1" />
+    <PackageReference Include="Avalonia" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.24" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="..\Assets\PipeDown_Logo.png" Link="Assets\PipeDown_Logo.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\Models\enroll.onnx" Link="Models\enroll.onnx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Models\chunk_int8.onnx" Link="Models\chunk_int8.onnx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Models\DeepFilterNet3_onnx.tar.gz" Link="Models\DeepFilterNet3_onnx.tar.gz">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Models\wespeaker_campp.onnx" Link="Models\wespeaker_campp.onnx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\THIRD_PARTY_NOTICES.txt" Link="THIRD_PARTY_NOTICES.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\LICENSE" Link="LICENSE">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Native\libdf.so" Link="libdf.so" Condition="Exists('Native\libdf.so')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Native\librnnoise.so" Link="librnnoise.so" Condition="Exists('Native\librnnoise.so')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

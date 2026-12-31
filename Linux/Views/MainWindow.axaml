@@ -1,0 +1,956 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PipeDown.Views.MainWindow"
+        Title="PipeDown"
+        Width="520" Height="730"
+        MinWidth="460" MinHeight="600"
+        MaxWidth="640" MaxHeight="900"
+        WindowStartupLocation="CenterScreen"
+        Background="#111113"
+        Foreground="#F5F5F7"
+        Closing="Window_Closing"
+        KeyDown="Window_KeyDown">
+
+    <Grid>
+        <!-- ============================================================ -->
+        <!-- COMPACT ALWAYS-ON-TOP MINI BAR SHELL (66px height)           -->
+        <!-- ============================================================ -->
+        <Border x:Name="MiniBarShell" IsVisible="False" Background="#161618" BorderBrush="#1CFFFFFF" BorderThickness="1" Padding="12,0,10,0">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <Border x:Name="MiniStateBadgeBorder" Grid.Column="0" Background="#2430D158" BorderBrush="#4030D158" BorderThickness="1"
+                        CornerRadius="11" Padding="9,4" VerticalAlignment="Center" ToolTip.Tip="Live PipeDown status">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Ellipse x:Name="MiniStateDot" Width="7" Height="7" Fill="#30D158" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="MiniStateText" Text="Quiet" FontSize="11.2" FontWeight="SemiBold" Foreground="#30D158" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Border>
+
+                <StackPanel x:Name="MiniVisualizerPanel" Grid.Column="1" Orientation="Horizontal" Spacing="3"
+                            HorizontalAlignment="Center" VerticalAlignment="Center" Height="28" Margin="8,0"/>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <Button x:Name="MiniModeBtn" Classes="secondary" Padding="8,4.5" FontSize="11"
+                            Content="Any Voice" Click="MiniModeBtn_Click"
+                            ToolTip.Tip="Switch between Any Voice (Shared PC) and My Voice (Voice Lock)"/>
+                    <Button x:Name="MiniMuteBtn" Classes="secondary" Padding="8,4.5" FontSize="11"
+                            Content="Mute" Click="QuickMuteBtn_Click"
+                            ToolTip.Tip="Mute or unmute your microphone across Discord and games"/>
+                    <Button x:Name="MiniWhisperBtn" Classes="secondary" Padding="7,4.5" FontSize="11"
+                            Content="Whisper" Click="WhisperToggleBtn_Click"
+                            ToolTip.Tip="Toggle Late-Night Whisper Boost"/>
+                    <Button x:Name="MiniExpandBtn" Classes="icon-btn" Padding="6,4" FontSize="13"
+                            Content="⤢" ToolTip.Tip="Expand back to full PipeDown window" Click="ToggleMiniBarBtn_Click"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ============================================================ -->
+        <!-- FULL APPLICATION SHELL                                       -->
+        <!-- ============================================================ -->
+        <Grid x:Name="FullAppShellGrid" RowDefinitions="48,*">
+
+            <!-- TOP HEADER BAR (48px) -->
+            <Border Grid.Row="0" Background="#161618" BorderBrush="#12FFFFFF" BorderThickness="0,0,0,1" Padding="14,0,12,0">
+                <Grid>
+                    <!-- Left (Home): Logo + Brand + Active Dot + Beta Badge -->
+                    <StackPanel x:Name="HeaderHomeLeft" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <Border Width="26" Height="26" CornerRadius="7" Background="#242426" BorderBrush="#1FFFFFFF" BorderThickness="1">
+                            <Image Source="avares://PipeDown/Assets/PipeDown_Logo.png" Width="19" Height="19" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock Text="PipeDown" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7" VerticalAlignment="Center"/>
+                        <Border Background="#220A84FF" BorderBrush="#440A84FF" BorderThickness="1" CornerRadius="6" Padding="5,1" VerticalAlignment="Center">
+                            <TextBlock Text="LINUX BETA" FontSize="9.2" FontWeight="Bold" Foreground="#64D2FF"/>
+                        </Border>
+                        <Ellipse x:Name="HeaderActiveDot" Width="7" Height="7" Fill="#30D158" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Left (Settings): Back Button -->
+                    <Button x:Name="HeaderSettingsLeft" IsVisible="False" Classes="link"
+                            HorizontalAlignment="Left" VerticalAlignment="Center" Click="CloseSettingsViewBtn_Click">
+                        <TextBlock Text="‹ Back" FontSize="13.5" FontWeight="Medium" Foreground="#0A84FF"/>
+                    </Button>
+
+                    <!-- Center (Settings): Title -->
+                    <TextBlock x:Name="HeaderSettingsTitle" Text="Settings" IsVisible="False"
+                               FontSize="13.5" FontWeight="SemiBold" Foreground="#F5F5F7"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+
+                    <!-- Left (Onboarding): Skip -->
+                    <Button x:Name="HeaderOnboardingLeft" IsVisible="False" Classes="link"
+                            Foreground="#8E8E93" Content="Skip Setup"
+                            HorizontalAlignment="Left" VerticalAlignment="Center" Click="SkipOnboardingBtn_Click"/>
+
+                    <!-- Center (Onboarding): Step Dots -->
+                    <StackPanel x:Name="HeaderOnboardingDots" Orientation="Horizontal" Spacing="6" IsVisible="False"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse x:Name="WizDot1" Width="7" Height="7" Fill="#0A84FF"/>
+                        <Ellipse x:Name="WizDot2" Width="6" Height="6" Fill="#3A3A3C"/>
+                        <Ellipse x:Name="WizDot3" Width="6" Height="6" Fill="#3A3A3C"/>
+                        <Ellipse x:Name="WizDot4" Width="6" Height="6" Fill="#3A3A3C"/>
+                    </StackPanel>
+
+                    <!-- Right Header Controls: Mini Bar + About + Settings -->
+                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="MiniBarHeaderBtn" Classes="icon-btn" Content="▬" FontSize="13"
+                                ToolTip.Tip="Mini Bar Mode — compact always-on-top bar for a second monitor"
+                                Click="ToggleMiniBarBtn_Click"/>
+                        <Button x:Name="AboutHeaderBtn" Classes="icon-btn" Content="ⓘ" FontSize="14"
+                                ToolTip.Tip="About PipeDown Linux" Click="OpenAboutBtn_Click"/>
+                        <Button x:Name="SettingsBtn" Classes="icon-btn" Content="⚙" FontSize="14"
+                                ToolTip.Tip="Settings" Click="OpenSettingsBtn_Click"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ============================================================ -->
+            <!-- VIEW 1: HOME VIEW                                            -->
+            <!-- ============================================================ -->
+            <ScrollViewer x:Name="HomeView" Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="18,14,18,16" Spacing="12">
+
+                    <!-- Contextual Virtual Mic / Audio Server Banner -->
+                    <Border x:Name="VirtualMicAlertBanner" IsVisible="False"
+                            Background="#2A1F12" BorderBrush="#4DFF9F0A" BorderThickness="1" CornerRadius="12" Padding="13,9">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Ellipse Width="7" Height="7" Fill="#FF9F0A" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="VirtualMicAlertText" Text="Virtual microphone unavailable"
+                                           FontSize="12" FontWeight="Medium" Foreground="#FFD60A" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="link" Content="Retry" Click="RecreateVirtualMicBtn_Click" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- Contextual Linux Mic Health Banner -->
+                    <Border x:Name="MicHealthBanner" IsVisible="False"
+                            Background="#2A1F12" BorderBrush="#4DFF9F0A" BorderThickness="1" CornerRadius="12" Padding="13,9">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Ellipse Width="7" Height="7" Fill="#FF9F0A" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="MicHealthBannerText" Text="Your microphone is muted in Linux audio"
+                                           FontSize="12" FontWeight="Medium" Foreground="#FFD60A" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="link" Content="Unmute &amp; Fix" FontWeight="SemiBold"
+                                    Click="FixMicHealthBtn_Click" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- Contextual Startup Recovery / Update Banner -->
+                    <Border x:Name="InfoToastBanner" IsVisible="False"
+                            Background="#142338" BorderBrush="#4D0A84FF" BorderThickness="1" CornerRadius="12" Padding="13,9">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="InfoBannerTitle" Text="Update available" FontSize="12" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                                <TextBlock x:Name="InfoBannerSub" Text="" FontSize="11" Foreground="#AEAEB2" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button x:Name="InfoBannerActionBtn" Classes="primary" Padding="10,5" FontSize="11.5"
+                                        Content="Open" IsVisible="False" Click="InfoBannerActionBtn_Click"/>
+                                <Button Classes="link" Foreground="#8E8E93" Content="Dismiss" FontSize="11.5" Click="DismissInfoBannerBtn_Click"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- 1. HERO VOICE VISUALIZER CARD -->
+                    <Border Classes="card" Padding="16,14">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                                    <Border x:Name="LiveStateBadgeBorder" Background="#2430D158" BorderBrush="#4030D158" BorderThickness="1"
+                                            CornerRadius="12" Padding="10,4">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Ellipse x:Name="LiveStateDot" Width="7.5" Height="7.5" Fill="#30D158" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="LiveStateText" Text="Quiet" FontSize="12" FontWeight="SemiBold" Foreground="#30D158"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <TextBlock x:Name="LiveGateBadgeText" Text="Filtering On" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Button x:Name="QuickMuteBtn" Classes="secondary" Padding="10,5" FontSize="11.5"
+                                            Content="Mute Mic" Click="QuickMuteBtn_Click"
+                                            ToolTip.Tip="Silence your mic across Discord and all games"/>
+                                    <ToggleSwitch x:Name="MasterToggleSwitch" IsChecked="True"
+                                                  IsCheckedChanged="MasterToggleSwitch_IsCheckedChanged"
+                                                  ToolTip.Tip="Turn PipeDown voice filtering on or pause it"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- 17-Bar Live Voice Visualizer -->
+                            <StackPanel x:Name="VisualizerPanel" Orientation="Horizontal" Spacing="4"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center" Height="56" Margin="0,2,0,2"/>
+
+                            <!-- Dual Your Mic / Clean Voice Level Strip -->
+                            <Border BorderBrush="#10FFFFFF" BorderThickness="0,1,0,0" Padding="0,10,0,0">
+                                <Grid ColumnDefinitions="*,14,*">
+                                    <StackPanel Grid.Column="0" Spacing="5">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="Your Mic" FontSize="11.5" Foreground="#8E8E93"/>
+                                            <TextBlock x:Name="HomeInputDbText" Grid.Column="1" Text="Quiet" FontSize="11.5" Foreground="#D1D1D6"/>
+                                        </Grid>
+                                        <Grid x:Name="HomeInputMeterTrack" Height="5">
+                                            <Border Background="#2C2C2E" CornerRadius="2.5"/>
+                                            <Border x:Name="HomeInputMeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="2.5" Background="#636366"/>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2" Spacing="5">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="Clean Voice" FontSize="11.5" Foreground="#8E8E93"/>
+                                            <TextBlock x:Name="HomeOutputDbText" Grid.Column="1" Text="Silent" FontSize="11.5" FontWeight="SemiBold" Foreground="#30D158"/>
+                                        </Grid>
+                                        <Grid x:Name="HomeOutputMeterTrack" Height="5">
+                                            <Border Background="#2C2C2E" CornerRadius="2.5"/>
+                                            <Border x:Name="HomeOutputMeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="2.5" Background="#30D158"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 2. 2-WAY VOICE MODE SWITCHER -->
+                    <Border Classes="seg-shell">
+                        <UniformGrid Columns="2">
+                            <Button x:Name="ModeAnyVoiceBtn" Classes="seg-btn active" Content="Any Voice · Shared PC" Click="ModeAnyVoiceBtn_Click"
+                                    ToolTip.Tip="Zero voice training — cleans noise, clicks, and distant room chatter for anyone sitting at the mic"/>
+                            <Button x:Name="ModeMyVoiceBtn" Classes="seg-btn" Content="My Voice · Voice Lock" Click="ModeMyVoiceBtn_Click"
+                                    ToolTip.Tip="Locks onto your recorded voiceprint and blocks nearby speakers even while you talk"/>
+                        </UniformGrid>
+                    </Border>
+
+                    <!-- 3. 3-WAY PRESETS -->
+                    <StackPanel Spacing="6">
+                        <Border Classes="seg-shell">
+                            <UniformGrid Columns="3">
+                                <Button x:Name="PresetPoliteBtn" Classes="seg-btn" Content="Polite Nod" Click="PresetPoliteBtn_Click"/>
+                                <Button x:Name="PresetSelectiveBtn" Classes="seg-btn active" Content="Selective Hearing" Click="PresetSelectiveBtn_Click"/>
+                                <Button x:Name="PresetMuzzleBtn" Classes="seg-btn" Content="Full Muzzle" Click="PresetMuzzleBtn_Click"/>
+                            </UniformGrid>
+                        </Border>
+                        <TextBlock x:Name="LblPresetExplain"
+                                   Text="Balanced 48 kHz filtering + Smart Close-Mic Distance Gate for everyday calls."
+                                   FontSize="11.5" Foreground="#8E8E93" TextAlignment="Center" TextWrapping="Wrap"/>
+                    </StackPanel>
+
+                    <!-- 4. ADAPTIVE MIDDLE CARD -->
+                    <StackPanel Spacing="6">
+                        <Grid ColumnDefinitions="*,Auto" Margin="4,0">
+                            <TextBlock x:Name="HomeMiddleCardHeader" Text="SHARED PC SOUND" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                            <Button x:Name="HomeMiddleCardLinkBtn" Grid.Column="1" Classes="link" Content="Sound &amp; EQ" FontSize="11.5" Click="HomeMiddleCardLinkBtn_Click"/>
+                        </Grid>
+
+                        <Border Classes="card">
+                            <StackPanel>
+                                <!-- Any Voice Mode: 1-Click Voice Tone Pills -->
+                                <StackPanel x:Name="HomeAnyVoiceSection" Margin="14,12" Spacing="8">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Text="Voice Tone" FontSize="12.8" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                                            <TextBlock x:Name="HomeToneBadgeText" Text="· Natural" FontSize="11.5" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="Works instantly — no recording" FontSize="11" Foreground="#0A84FF" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <Border Classes="seg-shell" Padding="2">
+                                        <UniformGrid Columns="4">
+                                            <Button x:Name="HomeToneNaturalBtn" Classes="seg-btn active" Padding="4,5" FontSize="11.5" Content="Natural" Tag="Natural" Click="TonePresetBtn_Click"/>
+                                            <Button x:Name="HomeToneWarmBtn" Classes="seg-btn" Padding="4,5" FontSize="11.5" Content="Warm" Tag="WarmPodcast" Click="TonePresetBtn_Click"/>
+                                            <Button x:Name="HomeToneCrispBtn" Classes="seg-btn" Padding="4,5" FontSize="11.5" Content="Crisp" Tag="CrispCallouts" Click="TonePresetBtn_Click"/>
+                                            <Button x:Name="HomeToneSmoothBtn" Classes="seg-btn" Padding="4,5" FontSize="11.5" Content="Deep" Tag="SmoothDeep" Click="TonePresetBtn_Click"/>
+                                        </UniformGrid>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- My Voice Mode: Enrolled Voiceprint Row -->
+                                <Grid x:Name="HomeMyVoiceSection" IsVisible="False" ColumnDefinitions="*,Auto" Margin="14,12">
+                                    <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="My Voice" FontSize="13.2" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                                            <Border x:Name="TargetProfilePill" Background="#24FF9F0A" CornerRadius="8" Padding="7,1.5">
+                                                <TextBlock x:Name="TargetProfilePillText" Text="Needed" FontSize="10.5" FontWeight="SemiBold" Foreground="#FF9F0A"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="TargetEnrollmentStatusText" Text="Record 6–15s so PipeDown locks onto your voice"
+                                                   FontSize="11.5" Foreground="#8E8E93" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button x:Name="ResetTargetProfileBtn" Classes="icon-btn" Content="🗑" IsVisible="False"
+                                                ToolTip.Tip="Delete your saved voice sample" Click="ResetTargetEnrollmentBtn_Click"/>
+                                        <Button x:Name="EnrollTargetBtn" Classes="secondary" Content="Record" Click="StartTargetEnrollmentBtn_Click"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Height="1" Background="#12FFFFFF" Margin="14,0"/>
+
+                                <!-- Blocked Voice Row -->
+                                <Grid ColumnDefinitions="*,Auto" Margin="14,12">
+                                    <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="Blocked Voice" FontSize="13.2" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                                            <Border x:Name="BlockedProfilePill" Background="#248E8E93" CornerRadius="8" Padding="7,1.5">
+                                                <TextBlock x:Name="BlockedProfilePillText" Text="Optional" FontSize="10.5" FontWeight="SemiBold" Foreground="#8E8E93"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="BlockedEnrollmentStatusText" Text="Clamped to -∞ dB whenever you aren't talking"
+                                                   FontSize="11.5" Foreground="#8E8E93" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button x:Name="ResetBlockedProfileBtn" Classes="icon-btn" Content="🗑" IsVisible="False"
+                                                ToolTip.Tip="Delete saved blocked voice samples" Click="ResetBlockedEnrollmentBtn_Click"/>
+                                        <Button x:Name="AddBlockedVoiceBtn" Classes="secondary" Padding="8,5" FontSize="11.5" Content="+ Add" IsVisible="False"
+                                                ToolTip.Tip="Add another room speaker (up to 4)" Click="AddBlockedEnrollmentBtn_Click"/>
+                                        <Button x:Name="EnrollBlockedBtn" Classes="secondary" Content="Record" Click="StartBlockedEnrollmentBtn_Click"/>
+                                        <ToggleSwitch x:Name="BlockedVoiceEnableSwitch" IsChecked="True"
+                                                      IsCheckedChanged="BlockedVoiceEnableSwitch_IsCheckedChanged"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 5. COMPACT MIC & QUICK-TEST FOOTER BAR -->
+                    <Border Classes="card" Padding="11,8">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <ComboBox x:Name="HomeInputMicCombo" Grid.Column="0" HorizontalAlignment="Stretch" Margin="0,0,8,0"
+                                      SelectionChanged="HomeInputMicCombo_SelectionChanged"
+                                      ToolTip.Tip="Choose the real microphone you talk into"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <Button x:Name="WhisperToggleBtn" Classes="secondary" Padding="9,6" FontSize="11.3"
+                                        Content="Whisper" Click="WhisperToggleBtn_Click"
+                                        ToolTip.Tip="Late-Night Whisper Boost (+20.5 dB quiet speech lift)"/>
+                                <Button x:Name="MonitorToggleBtn" Classes="secondary" Padding="9,6" FontSize="11.3"
+                                        Content="Listen" Click="MonitorToggleBtn_Click"
+                                        ToolTip.Tip="Hear your cleaned-up voice live in your headphones"/>
+                                <Button x:Name="OpenTestSheetBtn" Classes="secondary" Padding="9,6" FontSize="11.3"
+                                        Content="Test" Click="OpenTestSheetBtn_Click"
+                                        ToolTip.Tip="Record a 10-second A/B clip to compare Normal Mic vs PipeDown"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ============================================================ -->
+            <!-- VIEW 2: SETTINGS VIEW (6 TABS)                               -->
+            <!-- ============================================================ -->
+            <Grid x:Name="SettingsView" Grid.Row="1" IsVisible="False" RowDefinitions="Auto,*">
+                <Border Grid.Row="0" Margin="18,12,18,8" Classes="seg-shell">
+                    <UniformGrid Columns="6">
+                        <Button x:Name="TabVoiceBtn" Classes="seg-btn active" FontSize="11.2" Padding="4,6" Content="Match" Tag="0" Click="SettingsTabBtn_Click"/>
+                        <Button x:Name="TabSoundBtn" Classes="seg-btn" FontSize="11.2" Padding="4,6" Content="Sound" Tag="1" Click="SettingsTabBtn_Click"/>
+                        <Button x:Name="TabDevicesBtn" Classes="seg-btn" FontSize="11.2" Padding="4,6" Content="Devices" Tag="2" Click="SettingsTabBtn_Click"/>
+                        <Button x:Name="TabShortcutsBtn" Classes="seg-btn" FontSize="11.2" Padding="4,6" Content="Keys" Tag="3" Click="SettingsTabBtn_Click"/>
+                        <Button x:Name="TabSystemBtn" Classes="seg-btn" FontSize="11.2" Padding="4,6" Content="System" Tag="4" Click="SettingsTabBtn_Click"/>
+                        <Button x:Name="TabAboutBtn" Classes="seg-btn" FontSize="11.2" Padding="4,6" Content="About" Tag="5" Click="SettingsTabBtn_Click"/>
+                    </UniformGrid>
+                </Border>
+
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="18,4,18,18" Spacing="12">
+
+                        <!-- TAB 0: VOICE MATCHING & LIVE LEVELS -->
+                        <StackPanel x:Name="PaneCalibration" Spacing="12">
+                            <Border Classes="card" Padding="15,13">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="VOICE MATCHING" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                            <TextBlock x:Name="CalLiveStateText" Text="Quiet" FontSize="12" FontWeight="SemiBold" Foreground="#30D158" VerticalAlignment="Center"/>
+                                            <Button Classes="secondary" Padding="9,4" FontSize="11" Content="Auto-Tune" Click="AutoTuneThresholdsBtn_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="Close-Mic Distance Gate (Any Voice)" FontSize="12.2" FontWeight="Medium"/>
+                                            <TextBlock x:Name="ValDistanceGateText" Grid.Column="1" Text="55%" FontSize="11.8" FontWeight="SemiBold" Foreground="#0A84FF"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderDistanceGate" Minimum="0" Maximum="100" Value="55" ValueChanged="DistanceGateSlider_ValueChanged"/>
+                                    </StackPanel>
+
+                                    <Border Height="1" Background="#12FFFFFF"/>
+
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="My Voice Pickup (Voice Lock)" FontSize="12.2" FontWeight="Medium"/>
+                                            <TextBlock x:Name="ValTargetSensText" Grid.Column="1" Text="Match 0% · Goal 32%" FontSize="11.8" FontWeight="SemiBold" Foreground="#30D158"/>
+                                        </Grid>
+                                        <Grid x:Name="TargetSimTrack" Height="7">
+                                            <Border Background="#2C2C2E" CornerRadius="3.5"/>
+                                            <Border x:Name="TargetSimFill" HorizontalAlignment="Left" Width="0" CornerRadius="3.5" Background="#30D158"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderTargetSens" Minimum="15" Maximum="75" Value="32" ValueChanged="CalibrationSlider_ValueChanged"/>
+                                    </StackPanel>
+
+                                    <Border Height="1" Background="#12FFFFFF"/>
+
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="Blocked Voice Cut-Off" FontSize="12.2" FontWeight="Medium"/>
+                                            <TextBlock x:Name="ValBlockedThreshText" Grid.Column="1" Text="Match 0% · Cut-Off 36%" FontSize="11.8" FontWeight="SemiBold" Foreground="#FF453A"/>
+                                        </Grid>
+                                        <Grid x:Name="BlockedSimTrack" Height="7">
+                                            <Border Background="#2C2C2E" CornerRadius="3.5"/>
+                                            <Border x:Name="BlockedSimFill" HorizontalAlignment="Left" Width="0" CornerRadius="3.5" Background="#FF453A"/>
+                                        </Grid>
+                                        <Slider x:Name="SliderBlockedThresh" Minimum="15" Maximum="75" Value="36" ValueChanged="CalibrationSlider_ValueChanged"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="card" Padding="15,13">
+                                <StackPanel Spacing="9">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="LIVE SOUND LEVELS" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93"/>
+                                        <TextBlock x:Name="AiAgcBadgeText" Grid.Column="1" Text="Auto Volume +0.0 dB" FontSize="11.2" Foreground="#0A84FF"/>
+                                    </Grid>
+                                    <Grid ColumnDefinitions="78,*,72">
+                                        <TextBlock Text="Your Mic" FontSize="12" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                        <Grid x:Name="InputMeterTrack" Grid.Column="1" Height="6" VerticalAlignment="Center">
+                                            <Border Background="#2C2C2E" CornerRadius="3"/>
+                                            <Border x:Name="InputMeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="3" Background="#8E8E93"/>
+                                        </Grid>
+                                        <TextBlock x:Name="InputDbText" Grid.Column="2" Text="-70 dB" FontSize="11.5" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Grid ColumnDefinitions="78,*,72">
+                                        <TextBlock Text="Blocked" FontSize="12" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                        <Grid x:Name="SuppressedMeterTrack" Grid.Column="1" Height="6" VerticalAlignment="Center">
+                                            <Border Background="#2C2C2E" CornerRadius="3"/>
+                                            <Border x:Name="SuppressedMeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="3" Background="#FF453A"/>
+                                        </Grid>
+                                        <TextBlock x:Name="SuppressedStatusText" Grid.Column="2" Text="Quiet" FontSize="11.5" Foreground="#8E8E93" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Grid ColumnDefinitions="78,*,72">
+                                        <TextBlock Text="Clean Voice" FontSize="12" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                        <Grid x:Name="OutputMeterTrack" Grid.Column="1" Height="6" VerticalAlignment="Center">
+                                            <Border Background="#2C2C2E" CornerRadius="3"/>
+                                            <Border x:Name="OutputMeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="3" Background="#30D158"/>
+                                        </Grid>
+                                        <TextBlock x:Name="OutputDbText" Grid.Column="2" Text="Silent" FontSize="11.5" FontWeight="SemiBold" Foreground="#30D158" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <TextBlock x:Name="EnginePerfFooterText" Text="Latency: -- ms · CPU: --% · SIMD: --" FontSize="11" Foreground="#8E8E93"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- TAB 1: SOUND & 4-BAND STUDIO EQ -->
+                        <StackPanel x:Name="PaneSound" IsVisible="False" Spacing="12">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="MICROPHONE CAPSULE TYPE" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" Margin="4,0"/>
+                                <Border Classes="seg-shell">
+                                    <UniformGrid Columns="4">
+                                        <Button x:Name="MicHeadsetBtn" Classes="seg-btn active" Content="Headset" Tag="Headset" Click="MicTypeBtn_Click"/>
+                                        <Button x:Name="MicCondenserBtn" Classes="seg-btn" Content="Desk / USB" Tag="Condenser" Click="MicTypeBtn_Click"/>
+                                        <Button x:Name="MicDynamicBtn" Classes="seg-btn" Content="Podcast" Tag="Dynamic" Click="MicTypeBtn_Click"/>
+                                        <Button x:Name="MicLaptopBtn" Classes="seg-btn" Content="Laptop" Tag="LaptopWebcam" Click="MicTypeBtn_Click"/>
+                                    </UniformGrid>
+                                </Border>
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,Auto" Margin="4,0">
+                                    <TextBlock Text="VOICE TONE &amp; 4-BAND STUDIO EQ" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                    <Button x:Name="SoundEqListenBtn" Grid.Column="1" Classes="secondary" Padding="9,4" FontSize="11" Content="Listen" Click="MonitorToggleBtn_Click"/>
+                                </Grid>
+                                <Border Classes="seg-shell">
+                                    <UniformGrid Columns="4">
+                                        <Button x:Name="ToneNaturalBtn" Classes="seg-btn active" FontSize="11.3" Content="Natural" Tag="Natural" Click="TonePresetBtn_Click"/>
+                                        <Button x:Name="ToneWarmBtn" Classes="seg-btn" FontSize="11.3" Content="Warm" Tag="WarmPodcast" Click="TonePresetBtn_Click"/>
+                                        <Button x:Name="ToneCrispBtn" Classes="seg-btn" FontSize="11.3" Content="Crisp" Tag="CrispCallouts" Click="TonePresetBtn_Click"/>
+                                        <Button x:Name="ToneSmoothBtn" Classes="seg-btn" FontSize="11.3" Content="Deep" Tag="SmoothDeep" Click="TonePresetBtn_Click"/>
+                                    </UniformGrid>
+                                </Border>
+                            </StackPanel>
+
+                            <Border Classes="card" Padding="14,11">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <TextBlock Text="Custom EQ (Advanced)" FontSize="12.3" FontWeight="Medium"/>
+                                            <TextBlock x:Name="CustomEqSummaryText" Text="· Natural" FontSize="11.3" Foreground="#8E8E93"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                                            <Button x:Name="ResetCustomEqBtn" Classes="link" Foreground="#8E8E93" Content="Reset Flat" Click="ResetCustomEqBtn_Click"/>
+                                            <Button x:Name="ToggleCustomEqDrawerBtn" Classes="link" Content="Tune Manually ▾" Click="ToggleCustomEqDrawerBtn_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel x:Name="CustomEqDrawerPanel" IsVisible="False" Spacing="6">
+                                        <Border Height="1" Background="#12FFFFFF" Margin="0,2"/>
+                                        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Warmth (135 Hz)" FontSize="12"/><TextBlock x:Name="ValEqWarmthText" Grid.Column="1" Text="0.0 dB" Foreground="#0A84FF" FontSize="11.5"/></Grid>
+                                        <Slider x:Name="SliderEqWarmth" Minimum="-6" Maximum="6" Value="0" ValueChanged="CustomEqSlider_ValueChanged"/>
+                                        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Body / Mud (360 Hz)" FontSize="12"/><TextBlock x:Name="ValEqMudText" Grid.Column="1" Text="0.0 dB" Foreground="#0A84FF" FontSize="11.5"/></Grid>
+                                        <Slider x:Name="SliderEqMud" Minimum="-6" Maximum="6" Value="0" ValueChanged="CustomEqSlider_ValueChanged"/>
+                                        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Clarity (3.1 kHz)" FontSize="12"/><TextBlock x:Name="ValEqClarityText" Grid.Column="1" Text="0.0 dB" Foreground="#0A84FF" FontSize="11.5"/></Grid>
+                                        <Slider x:Name="SliderEqClarity" Minimum="-6" Maximum="6" Value="0" ValueChanged="CustomEqSlider_ValueChanged"/>
+                                        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Air &amp; Sparkle (8.2 kHz)" FontSize="12"/><TextBlock x:Name="ValEqAirText" Grid.Column="1" Text="0.0 dB" Foreground="#0A84FF" FontSize="11.5"/></Grid>
+                                        <Slider x:Name="SliderEqAir" Minimum="-6" Maximum="6" Value="0" ValueChanged="CustomEqSlider_ValueChanged"/>
+                                        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Soften Sharp 'S' Sounds (De-Esser)" FontSize="12"/><TextBlock x:Name="ValEqDeEssText" Grid.Column="1" Text="45%" Foreground="#D1D1D6" FontSize="11.5"/></Grid>
+                                        <Slider x:Name="SliderEqDeEss" Minimum="0" Maximum="100" Value="45" ValueChanged="CustomEqSlider_ValueChanged"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="card" Padding="15,13">
+                                <StackPanel Spacing="9">
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Background Voice Removal" FontSize="12.2" FontWeight="Medium"/><TextBlock x:Name="ValNeuralIsoText" Grid.Column="1" Text="88%" Foreground="#0A84FF" FontSize="11.8"/></Grid>
+                                    <Slider x:Name="SliderNeuralIso" Minimum="0" Maximum="100" Value="88" ValueChanged="DspSlider_ValueChanged"/>
+
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Steady Voice Volume (AGC)" FontSize="12.2" FontWeight="Medium"/><TextBlock x:Name="ValSmoothingText" Grid.Column="1" Text="58%" Foreground="#D1D1D6" FontSize="11.8"/></Grid>
+                                    <Slider x:Name="SliderSmoothing" Minimum="0" Maximum="100" Value="58" ValueChanged="DspSlider_ValueChanged"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel><TextBlock Text="Richer Voice Tone" FontSize="12.2" FontWeight="Medium"/><TextBlock Text="Capsule-tailored presence + de-esser" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <ToggleSwitch x:Name="StudioToneSwitch" Grid.Column="1" IsChecked="True" IsCheckedChanged="DspToggle_Changed"/>
+                                    </Grid>
+
+                                    <Grid ColumnDefinitions="*,14,*">
+                                        <StackPanel Grid.Column="0">
+                                            <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Quiet Floor" FontSize="11.8"/><TextBlock x:Name="ValSilenceText" Grid.Column="1" Text="38%" FontSize="11.5" Foreground="#D1D1D6"/></Grid>
+                                            <Slider x:Name="SliderSilence" Minimum="0" Maximum="100" Value="38" ValueChanged="DspSlider_ValueChanged"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Mic Volume" FontSize="11.8"/><TextBlock x:Name="ValGainText" Grid.Column="1" Text="+1.5 dB" FontSize="11.5" Foreground="#D1D1D6"/></Grid>
+                                            <Slider x:Name="SliderGain" Minimum="-10" Maximum="15" Value="1.5" ValueChanged="DspSlider_ValueChanged"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="card" Padding="15,12">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="GAMER VOICE GUARDS" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel><TextBlock Text="Late-Night Whisper Boost" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="+20.5 dB quiet speech lift" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <ToggleSwitch x:Name="SettingsWhisperSwitch" Grid.Column="1" IsChecked="False" IsCheckedChanged="SettingsWhisperSwitch_Changed"/>
+                                    </Grid>
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel><TextBlock Text="Loud Shout Tamer" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="1.4 ms limiter + harshness ducking" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <ToggleSwitch x:Name="SettingsScreamTamerSwitch" Grid.Column="1" IsChecked="True" IsCheckedChanged="DspToggle_Changed"/>
+                                    </Grid>
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel><TextBlock Text="Keyboard &amp; Mouse Click Remover" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="3 ms mechanical click shaver" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <ToggleSwitch x:Name="SettingsClickShaverSwitch" Grid.Column="1" IsChecked="True" IsCheckedChanged="DspToggle_Changed"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- TAB 2: DEVICES & PIPEWIRE / PULSEAUDIO VIRTUAL MIC -->
+                        <StackPanel x:Name="PaneDevices" IsVisible="False" Spacing="12">
+                            <Border Classes="card" Padding="15,13">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Your Real Microphone" FontSize="12.3" FontWeight="Medium" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Classes="link" Content="Refresh" Click="RefreshDevicesBtn_Click"/>
+                                    </Grid>
+                                    <ComboBox x:Name="SettingsInputMicCombo" HorizontalAlignment="Stretch" SelectionChanged="SettingsInputMicCombo_SelectionChanged"/>
+
+                                    <Border Height="1" Background="#12FFFFFF"/>
+
+                                    <TextBlock Text="Headphone Monitor / Test Playback Output" FontSize="12.3" FontWeight="Medium"/>
+                                    <ComboBox x:Name="SettingsMonitorSinkCombo" HorizontalAlignment="Stretch" SelectionChanged="SettingsMonitorSinkCombo_SelectionChanged"/>
+
+                                    <Border Height="1" Background="#12FFFFFF"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Spacing="2" Margin="0,0,10,0">
+                                            <TextBlock Text="Linux Mic Health" FontSize="12.3" FontWeight="Medium"/>
+                                            <TextBlock x:Name="MicHealthDetailText" Text="Checking microphone level..." FontSize="11.2" Foreground="#8E8E93" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Classes="secondary" Content="Unmute &amp; Fix" Click="FixMicHealthBtn_Click" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="card" Padding="15,13">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Spacing="2" Margin="0,0,10,0">
+                                            <TextBlock Text="PipeDown Virtual Microphone" FontSize="12.8" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="VirtualMicStatusDetailText" Text="PipeWire / PulseAudio ready" FontSize="11.3" Foreground="#30D158" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="AudioServerInfoText" Text="Audio server: detecting..." FontSize="11" Foreground="#8E8E93"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Classes="secondary" Content="Recreate" Click="RecreateVirtualMicBtn_Click" VerticalAlignment="Center"/>
+                                    </Grid>
+
+                                    <Border Height="1" Background="#12FFFFFF"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Margin="0,0,10,0">
+                                            <TextBlock Text="Use PipeDown as Default System Mic" FontSize="12.3" FontWeight="Medium"/>
+                                            <TextBlock Text="Restores your real mic automatically when PipeDown quits" FontSize="11" Foreground="#8E8E93" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="AutoSwitchMicSwitch" Grid.Column="1" IsChecked="True" IsCheckedChanged="AutoSwitchMicSwitch_Changed"/>
+                                    </Grid>
+
+                                    <Button Classes="secondary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                            Content="Switch Back to Real Microphone Now" Click="RestoreRealMicBtn_Click"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- TAB 3: SHORTCUTS (X11 GLOBAL + WAYLAND / WM CLI) -->
+                        <StackPanel x:Name="PaneShortcuts" IsVisible="False" Spacing="12">
+                            <Border Classes="card" Padding="15,12">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="LINUX HOTKEY BACKEND" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E93"/>
+                                    <TextBlock x:Name="HotkeyBackendStatusText" Text="Detecting X11 / Wayland..." FontSize="12" Foreground="#64D2FF" TextWrapping="Wrap"/>
+                                    <TextBlock Text="On Wayland (GNOME, KDE, Hyprland, Sway), bind the instant CLI commands below in your compositor/desktop shortcut settings. On X11, you can also bind keys directly here."
+                                               FontSize="11" Foreground="#8E8E93" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Wayland / Tiling WM Instant CLI Commands -->
+                            <Border Classes="card" Padding="15,12">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="INSTANT CLI COMMANDS (WAYLAND / HYPRLAND / SWAY / KDE / GNOME)" FontSize="10.5" FontWeight="SemiBold" Foreground="#8E8E93"/>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="pipedown --toggle-mute" FontFamily="monospace" FontSize="11.8" VerticalAlignment="Center"/><Button Grid.Column="1" Classes="secondary" Padding="9,4" FontSize="11" Content="Copy" Tag="pipedown --toggle-mute" Click="CopyCliCmdBtn_Click"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="pipedown --toggle-mode" FontFamily="monospace" FontSize="11.8" VerticalAlignment="Center"/><Button Grid.Column="1" Classes="secondary" Padding="9,4" FontSize="11" Content="Copy" Tag="pipedown --toggle-mode" Click="CopyCliCmdBtn_Click"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="pipedown --toggle-filter" FontFamily="monospace" FontSize="11.8" VerticalAlignment="Center"/><Button Grid.Column="1" Classes="secondary" Padding="9,4" FontSize="11" Content="Copy" Tag="pipedown --toggle-filter" Click="CopyCliCmdBtn_Click"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="pipedown --toggle-whisper" FontFamily="monospace" FontSize="11.8" VerticalAlignment="Center"/><Button Grid.Column="1" Classes="secondary" Padding="9,4" FontSize="11" Content="Copy" Tag="pipedown --toggle-whisper" Click="CopyCliCmdBtn_Click"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="pipedown --status" FontFamily="monospace" FontSize="11.8" VerticalAlignment="Center"/><Button Grid.Column="1" Classes="secondary" Padding="9,4" FontSize="11" Content="Copy" Tag="pipedown --status" Click="CopyCliCmdBtn_Click"/></Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- X11 Global Keybindings -->
+                            <Border Classes="card" Padding="15,12">
+                                <StackPanel Spacing="9">
+                                    <TextBlock Text="X11 GLOBAL SHORTCUTS (CLICK THEN PRESS KEY COMBO)" FontSize="10.5" FontWeight="SemiBold" Foreground="#8E8E93"/>
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                        <TextBlock Text="Mute My Mic" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="HkMicMuteBtn" Grid.Column="1" Classes="secondary" MinWidth="115" Content="None" Tag="ToggleMicMute" Click="HotkeyRecordBtn_Click"/>
+                                        <Button Grid.Column="2" Classes="icon-btn" Content="✕" Tag="ToggleMicMute" Click="HotkeyClearBtn_Click" Margin="4,0,0,0"/>
+                                    </Grid>
+                                    <Border Classes="seg-shell" Padding="2">
+                                        <UniformGrid Columns="3">
+                                            <Button x:Name="MuteBehaviorToggleBtn" Classes="seg-btn active" FontSize="11" Padding="4,4.5" Content="Toggle Mute" Tag="ToggleMute" Click="MuteBehaviorBtn_Click"/>
+                                            <Button x:Name="MuteBehaviorHoldMuteBtn" Classes="seg-btn" FontSize="11" Padding="4,4.5" Content="Hold to Mute" Tag="PushToMute" Click="MuteBehaviorBtn_Click"/>
+                                            <Button x:Name="MuteBehaviorHoldTalkBtn" Classes="seg-btn" FontSize="11" Padding="4,4.5" Content="Hold to Talk" Tag="PushToTalk" Click="MuteBehaviorBtn_Click"/>
+                                        </UniformGrid>
+                                    </Border>
+
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                        <TextBlock Text="Switch Any Voice ↔ My Voice" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="HkVoiceModeBtn" Grid.Column="1" Classes="secondary" MinWidth="115" Content="None" Tag="ToggleVoiceMode" Click="HotkeyRecordBtn_Click"/>
+                                        <Button Grid.Column="2" Classes="icon-btn" Content="✕" Tag="ToggleVoiceMode" Click="HotkeyClearBtn_Click" Margin="4,0,0,0"/>
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                        <TextBlock Text="Pause / Resume Filtering" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="HkFilterToggleBtn" Grid.Column="1" Classes="secondary" MinWidth="115" Content="None" Tag="ToggleIsolation" Click="HotkeyRecordBtn_Click"/>
+                                        <Button Grid.Column="2" Classes="icon-btn" Content="✕" Tag="ToggleIsolation" Click="HotkeyClearBtn_Click" Margin="4,0,0,0"/>
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                        <TextBlock Text="Toggle Whisper Boost" FontSize="12.2" VerticalAlignment="Center"/>
+                                        <Button x:Name="HkWhisperBtn" Grid.Column="1" Classes="secondary" MinWidth="115" Content="None" Tag="ToggleWhisperBoost" Click="HotkeyRecordBtn_Click"/>
+                                        <Button Grid.Column="2" Classes="icon-btn" Content="✕" Tag="ToggleWhisperBoost" Click="HotkeyClearBtn_Click" Margin="4,0,0,0"/>
+                                    </Grid>
+
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel><TextBlock Text="Desktop Notifications on Toggle" FontSize="12.2" FontWeight="Medium"/><TextBlock Text="Uses libnotify / notify-send when state changes" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <ToggleSwitch x:Name="ShowOsdSwitch" Grid.Column="1" IsChecked="True" IsCheckedChanged="DspToggle_Changed"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- TAB 4: SYSTEM, BACKUPS & TROUBLESHOOTING LOGS -->
+                        <StackPanel x:Name="PaneSystem" IsVisible="False" Spacing="12">
+                            <Border Classes="card" Padding="15,12">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Margin="0,0,10,0"><TextBlock Text="Smart Gaming Buffer (~60 ms)" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="Prevents crackles under heavy CPU/game load (turn off for ~30 ms low-latency)" FontSize="11" Foreground="#8E8E93" TextWrapping="Wrap"/></StackPanel>
+                                        <ToggleSwitch x:Name="GamingBufferSwitch" Grid.Column="1" IsChecked="True" IsCheckedChanged="DspToggle_Changed"/>
+                                    </Grid>
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Margin="0,0,10,0"><TextBlock Text="10s Eco Idle CPU Sleep" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="Drops CPU to ~0% when quiet and wakes instantly on speech" FontSize="11" Foreground="#8E8E93" TextWrapping="Wrap"/></StackPanel>
+                                        <ToggleSwitch x:Name="EcoIdleSwitch" Grid.Column="1" IsChecked="True" IsCheckedChanged="DspToggle_Changed"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="card" Padding="15,12">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Margin="0,0,10,0"><TextBlock Text="Start on Linux Login" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="Creates ~/.config/autostart/pipedown.desktop" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <ToggleSwitch x:Name="AutostartSwitch" Grid.Column="1" IsChecked="False" IsCheckedChanged="AutostartSwitch_Changed"/>
+                                    </Grid>
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Margin="0,0,10,0"><TextBlock Text="Minimize to System Tray on Close" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="Keeps voice filtering active in the background" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <ToggleSwitch x:Name="CloseToTraySwitch" Grid.Column="1" IsChecked="True" IsCheckedChanged="DspToggle_Changed"/>
+                                    </Grid>
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Margin="0,0,10,0"><TextBlock Text="First-Time Setup Guide" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="Walk through mic setup and voice recording" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <Button Grid.Column="1" Classes="secondary" Content="Start Guide" Click="LaunchOnboardingWizardBtn_Click"/>
+                                    </Grid>
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Margin="0,0,10,0"><TextBlock Text="Save or Restore Setup (.pipedown)" FontSize="12.3" FontWeight="Medium"/><TextBlock Text="Compatible with Windows PipeDown backups" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                            <Button Classes="secondary" Content="Load..." Click="ImportProfileBtn_Click"/>
+                                            <Button Classes="secondary" Content="Save..." Click="ExportProfileBtn_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="card" Padding="15,12">
+                                <StackPanel Spacing="9">
+                                    <StackPanel>
+                                        <TextBlock Text="Troubleshooting Logs" FontSize="12.3" FontWeight="Medium"/>
+                                        <TextBlock Text="Saved locally (zero audio) · Usernames &amp; paths scrubbed before sharing" FontSize="11" Foreground="#8E8E93"/>
+                                    </StackPanel>
+                                    <UniformGrid Columns="3">
+                                        <Button Classes="secondary" Margin="0,0,4,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="View Log" Click="ViewLogBtn_Click"/>
+                                        <Button Classes="secondary" Margin="2,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Copy Report" Click="CopyDiagReportBtn_Click"/>
+                                        <Button Classes="secondary" Margin="4,0,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="GitHub Issue ↗" Click="SendDiagGitHubBtn_Click"/>
+                                    </UniformGrid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="card" Padding="15,12">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Margin="0,0,10,0">
+                                        <TextBlock Text="Linux Beta Updates" FontSize="12.3" FontWeight="Medium"/>
+                                        <TextBlock x:Name="LblUpdateStatus" Text="PipeDown Linux Beta" FontSize="11" Foreground="#8E8E93"/>
+                                    </StackPanel>
+                                    <Button x:Name="CheckUpdatesBtn" Grid.Column="1" Classes="secondary" Content="Check Now" Click="CheckUpdatesBtn_Click"/>
+                                </Grid>
+                            </Border>
+
+                            <Grid ColumnDefinitions="*,Auto" Margin="4,2">
+                                <TextBlock x:Name="SystemVersionFooterText" Text="PipeDown Linux · Safe Mic Recovery On" FontSize="11.3" Foreground="#8E8E93" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" Classes="danger-pill" Content="Quit PipeDown" Click="FullExitBtn_Click"/>
+                            </Grid>
+                        </StackPanel>
+
+                        <!-- TAB 5: ABOUT -->
+                        <StackPanel x:Name="PaneAbout" IsVisible="False" Spacing="12">
+                            <Border Classes="card" Padding="18,18">
+                                <StackPanel HorizontalAlignment="Center" Spacing="8">
+                                    <Border Width="64" Height="64" CornerRadius="16" Background="#242426" BorderBrush="#22FFFFFF" BorderThickness="1" HorizontalAlignment="Center">
+                                        <Image Source="avares://PipeDown/Assets/PipeDown_Logo.png" Width="50" Height="50"/>
+                                    </Border>
+                                    <TextBlock Text="PipeDown for Linux" FontSize="19" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                    <TextBlock x:Name="AboutVersionText" Text="v1.3.0-linux-beta.1" FontSize="12" Foreground="#64D2FF" HorizontalAlignment="Center"/>
+                                    <TextBlock Text="48 kHz hybrid AI voice isolation and room-voice blocking running 100% locally on your CPU with native PipeWire &amp; PulseAudio virtual microphone support."
+                                               FontSize="12" Foreground="#AEAEB2" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="390"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="card" Padding="15,12">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel><TextBlock Text="Created by Timothy Hoogland" FontSize="12.5" FontWeight="SemiBold"/><TextBlock Text="Personal website &amp; projects" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <Button Grid.Column="1" Classes="secondary" Content="timothyhoogland.com ↗" Click="OpenWebsiteBtn_Click"/>
+                                    </Grid>
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel><TextBlock Text="Open-Source Repository" FontSize="12.5" FontWeight="Medium"/><TextBlock Text="MIT Licensed on GitHub" FontSize="11" Foreground="#8E8E93"/></StackPanel>
+                                        <Button Grid.Column="1" Classes="secondary" Content="GitHub ↗" Click="OpenGitHubBtn_Click"/>
+                                    </Grid>
+                                    <Border Height="1" Background="#12FFFFFF"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel><TextBlock Text="Headless / systemd Daemon" FontSize="12.5" FontWeight="Medium"/><TextBlock Text="Run `pipedown --headless` or `systemctl --user enable --now pipedown`" FontSize="11" Foreground="#8E8E93" TextWrapping="Wrap"/></StackPanel>
+                                        <Button Grid.Column="1" Classes="secondary" Content="Licenses" Click="OpenLicensesBtn_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- ============================================================ -->
+            <!-- VIEW 3: 4-STEP LINUX ONBOARDING WIZARD                       -->
+            <!-- ============================================================ -->
+            <Grid x:Name="OnboardingView" Grid.Row="1" IsVisible="False" Background="#111113" Margin="24,18,24,20">
+
+                <!-- Step 1: Welcome & PipeWire/PulseAudio Virtual Mic Ready -->
+                <Grid x:Name="WizStep1" RowDefinitions="*,Auto">
+                    <StackPanel VerticalAlignment="Center" Spacing="12">
+                        <Image Source="avares://PipeDown/Assets/PipeDown_Logo.png" Width="62" Height="62" HorizontalAlignment="Center"/>
+                        <TextBlock Text="Welcome to PipeDown Linux" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                        <TextBlock Text="48 kHz AI voice isolation and room-voice blocking — 100% local on CPU with zero kernel drivers needed."
+                                   FontSize="12.2" Foreground="#8E8E93" TextAlignment="Center" TextWrapping="Wrap"/>
+                        <Border Classes="card" Padding="16,14">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="STEP 1 · LINUX VIRTUAL MICROPHONE" FontSize="10.8" FontWeight="SemiBold" Foreground="#0A84FF"/>
+                                <TextBlock x:Name="WizVirtualMicTitle" Text="PipeDown Microphone Ready" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="WizVirtualMicSub" Text="Created cleanly in user space via PipeWire / PulseAudio. No root or driver installs required."
+                                           FontSize="11.8" Foreground="#AEAEB2" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+                        <Button Classes="link" Foreground="#8E8E93" Content="Skip for now" Click="SkipOnboardingBtn_Click"/>
+                        <Button Grid.Column="1" Classes="primary" MinWidth="120" HorizontalContentAlignment="Center" Content="Continue" Click="WizStep1NextBtn_Click"/>
+                    </Grid>
+                </Grid>
+
+                <!-- Step 2: Choose & Live-Check Mic -->
+                <Grid x:Name="WizStep2" IsVisible="False" RowDefinitions="*,Auto">
+                    <StackPanel VerticalAlignment="Center" Spacing="12">
+                        <TextBlock Text="STEP 2 OF 4" FontSize="11" FontWeight="SemiBold" Foreground="#0A84FF"/>
+                        <TextBlock Text="Choose Your Real Microphone" FontSize="19" FontWeight="SemiBold"/>
+                        <TextBlock Text="Pick the headset or desk mic you talk into and say a few words to check the green meter."
+                                   FontSize="12" Foreground="#8E8E93" TextWrapping="Wrap"/>
+                        <Border Classes="card" Padding="15,13">
+                            <StackPanel Spacing="8">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="Physical Microphone" FontSize="12" FontWeight="Medium"/>
+                                    <Button Grid.Column="1" Classes="link" Content="Refresh" Click="RefreshDevicesBtn_Click"/>
+                                </Grid>
+                                <ComboBox x:Name="WizardMicCombo" HorizontalAlignment="Stretch" SelectionChanged="WizardMicCombo_SelectionChanged"/>
+                                <Grid ColumnDefinitions="*,Auto" Margin="0,6,0,0">
+                                    <TextBlock Text="Live Mic Check" FontSize="11.8" Foreground="#AEAEB2"/>
+                                    <TextBlock x:Name="WizMicDbText" Grid.Column="1" Text="Quiet" FontSize="11.8" FontWeight="SemiBold" Foreground="#30D158"/>
+                                </Grid>
+                                <Grid x:Name="WizMicMeterTrack" Height="7">
+                                    <Border Background="#2C2C2E" CornerRadius="3.5"/>
+                                    <Border x:Name="WizMicMeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="3.5" Background="#30D158"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+                        <Button Classes="secondary" MinWidth="90" HorizontalContentAlignment="Center" Content="Back" Click="WizBackBtn_Click"/>
+                        <Button Grid.Column="2" Classes="primary" MinWidth="120" HorizontalContentAlignment="Center" Content="Continue" Click="WizStep2NextBtn_Click"/>
+                    </Grid>
+                </Grid>
+
+                <!-- Step 3: Any Voice vs My Voice -->
+                <Grid x:Name="WizStep3" IsVisible="False" RowDefinitions="*,Auto">
+                    <StackPanel VerticalAlignment="Center" Spacing="11">
+                        <TextBlock Text="STEP 3 OF 4" FontSize="11" FontWeight="SemiBold" Foreground="#0A84FF"/>
+                        <TextBlock Text="Choose Your Voice Mode" FontSize="19" FontWeight="SemiBold"/>
+                        <TextBlock Text="Use Any Voice right away with zero training, or record a 6–15 second sample for strict single-voice lock."
+                                   FontSize="12" Foreground="#8E8E93" TextWrapping="Wrap"/>
+                        <Button Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="12,10"
+                                Content="Use Any Voice Mode (Instant — No Recording Needed)" Click="WizUseAnyVoiceBtn_Click"/>
+                        <Border Classes="card" Padding="14,12">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="OR RECORD MY VOICE (6–15 SECONDS)" FontSize="10.8" FontWeight="SemiBold" Foreground="#8E8E93"/>
+                                <TextBlock Text="Locks strictly onto your voiceprint and strips out other people talking right next to you." FontSize="11.8" Foreground="#AEAEB2" TextWrapping="Wrap"/>
+                                <Button Classes="secondary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                        Content="Record My Voice Now" Click="StartTargetEnrollmentBtn_Click"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+                        <Button Classes="secondary" MinWidth="90" HorizontalContentAlignment="Center" Content="Back" Click="WizBackBtn_Click"/>
+                        <Button Grid.Column="2" Classes="primary" MinWidth="120" HorizontalContentAlignment="Center" Content="Continue" Click="WizStep3NextBtn_Click"/>
+                    </Grid>
+                </Grid>
+
+                <!-- Step 4: Ready for Discord -->
+                <Grid x:Name="WizStep4" IsVisible="False" RowDefinitions="*,Auto">
+                    <StackPanel VerticalAlignment="Center" Spacing="12">
+                        <TextBlock Text="STEP 4 OF 4 · READY" FontSize="11" FontWeight="SemiBold" Foreground="#30D158"/>
+                        <TextBlock Text="You're Ready to Talk" FontSize="20" FontWeight="SemiBold"/>
+                        <Border Classes="card" Padding="15,13">
+                            <StackPanel Spacing="10">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="1. Discord / Steam / OBS Setup" FontSize="13" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Pick 'PipeDown Microphone' (or Default) as your Input Device in Discord, and turn OFF Discord's Krisp noise suppression so your voice isn't filtered twice."
+                                               FontSize="11.6" Foreground="#AEAEB2" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <Border Height="1" Background="#12FFFFFF"/>
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="2. Power-User Tip (CLI &amp; systemd)" FontSize="13" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Bind `pipedown --toggle-mute` or `pipedown --toggle-mode` in your WM/DE shortcuts, or run `pipedown --headless` anytime."
+                                               FontSize="11.6" Foreground="#AEAEB2" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+                        <Button Classes="secondary" MinWidth="90" HorizontalContentAlignment="Center" Content="Back" Click="WizBackBtn_Click"/>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                            <Button Classes="secondary" Content="Test Voice" Click="WizFinishAndTestBtn_Click"/>
+                            <Button Classes="primary" MinWidth="128" HorizontalContentAlignment="Center" Content="Open PipeDown" Click="WizFinishBtn_Click"/>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Grid>
+
+        <!-- ============================================================ -->
+        <!-- MODAL SHEET 1: 10-SECOND A/B VOICE CHECK                     -->
+        <!-- ============================================================ -->
+        <Grid x:Name="TestVoiceSheet" IsVisible="False" Background="#C8000000">
+            <Border Classes="card" Width="395" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="20,18">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Compare Your Voice" FontSize="15" FontWeight="SemiBold"/>
+                        <Button Grid.Column="1" Classes="link" Content="Done" FontWeight="SemiBold" Click="CloseTestSheetBtn_Click"/>
+                    </Grid>
+                    <TextBlock Text="Talk for 10 seconds (even with keyboard clicks or someone nearby), then compare your normal mic against PipeDown."
+                               FontSize="12" Foreground="#8E8E93" TextWrapping="Wrap"/>
+                    <StackPanel Spacing="5">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock x:Name="AbStatusText" Text="Ready to record" FontSize="12" FontWeight="Medium"/>
+                            <TextBlock x:Name="AbTimeText" Grid.Column="1" Text="0.0s / 10s" FontSize="11.8" Foreground="#8E8E93"/>
+                        </Grid>
+                        <ProgressBar x:Name="AbProgressBar" Height="6" Minimum="0" Maximum="100" Value="0"/>
+                    </StackPanel>
+                    <Button x:Name="RecordAbBtn" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            Content="Record 10-Second Test" Click="RecordAbBtn_Click"/>
+                    <UniformGrid Columns="2">
+                        <Button x:Name="PlayRawBtn" Classes="secondary" IsEnabled="False" Margin="0,0,4,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                Content="Normal Mic" Click="PlayRawBtn_Click"/>
+                        <Button x:Name="PlayCleanBtn" Classes="secondary" IsEnabled="False" Margin="4,0,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                Content="With PipeDown" Click="PlayCleanBtn_Click"/>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- ============================================================ -->
+        <!-- MODAL SHEET 2: GUIDED VOICE ENROLLMENT (MY / BLOCKED VOICE)  -->
+        <!-- ============================================================ -->
+        <Grid x:Name="EnrollmentModal" IsVisible="False" Background="#C8000000">
+            <Border Classes="card" Width="430" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="20,18">
+                <StackPanel Spacing="11">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock x:Name="EnrollModalTitle" Text="Record My Voice" FontSize="15" FontWeight="SemiBold"/>
+                        <Button Grid.Column="1" Classes="link" Foreground="#8E8E93" Content="Cancel" Click="CancelEnrollBtn_Click"/>
+                    </Grid>
+                    <TextBlock x:Name="EnrollModalSubtitle" Text="Read the sample below naturally for 6–15 seconds."
+                               FontSize="12" Foreground="#8E8E93" TextWrapping="Wrap"/>
+
+                    <Border Background="#161618" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="10" Padding="13,11">
+                        <StackPanel Spacing="6">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="READ OUT LOUD" FontSize="10.2" FontWeight="SemiBold" Foreground="#8E8E93"/>
+                                <Button Grid.Column="1" Classes="link" FontSize="11.2" Content="Different Text" Click="ShuffleEnrollPromptBtn_Click"/>
+                            </Grid>
+                            <TextBlock x:Name="EnrollPromptText" Text="" FontSize="12.8" FontStyle="Italic" Foreground="#F5F5F7" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Spacing="5">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock x:Name="EnrollStatusText" Text="Click Start Recording when ready" FontSize="11.8" Foreground="#AEAEB2"/>
+                            <TextBlock x:Name="EnrollTimeText" Grid.Column="1" Text="0.0s / 15s" FontSize="11.8" Foreground="#8E8E93"/>
+                        </Grid>
+                        <ProgressBar x:Name="EnrollProgressBar" Height="6" Minimum="0" Maximum="100" Value="0"/>
+                    </StackPanel>
+
+                    <UniformGrid Columns="2">
+                        <Button x:Name="EnrollStartBtn" Classes="primary" Margin="0,0,4,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                Content="Start Recording" Click="EnrollStartBtn_Click"/>
+                        <Button x:Name="EnrollFinishBtn" Classes="secondary" IsEnabled="False" Margin="4,0,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                Content="Done — Save Voice" Click="EnrollFinishBtn_Click"/>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

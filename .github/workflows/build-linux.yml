@@ -1,0 +1,83 @@
+name: Build Linux Beta (.deb)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'Linux/**'
+      - 'Dsp/**'
+      - 'Models/**'
+      - '.github/workflows/build-linux.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'Linux/**'
+      - 'Dsp/**'
+      - 'Models/**'
+      - '.github/workflows/build-linux.yml'
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    # Build on Ubuntu 22.04 (glibc 2.35) for maximum compatibility across
+    # Ubuntu 22.04/24.04+, Debian 12+, Linux Mint 21/22, and Pop!_OS 22.04+.
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Install native build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential autoconf automake libtool pkg-config \
+            libpulse0 pulseaudio-utils libfontconfig1 libx11-6 libice6 libsm6 \
+            python3-pil dpkg-dev
+
+      - name: Cache compiled native Linux DSP libraries (libdf.so & librnnoise.so)
+        id: cache-native
+        uses: actions/cache@v4
+        with:
+          path: Linux/Native
+          key: linux-native-dsp-ubuntu2204-df0.5.6-rn0.2-${{ hashFiles('Linux/Packaging/build_native_libs.sh') }}
+
+      - name: Build native Linux DSP libraries (libdf.so & librnnoise.so)
+        if: steps.cache-native.outputs.cache-hit != 'true'
+        run: |
+          chmod +x Linux/Packaging/build_native_libs.sh
+          bash Linux/Packaging/build_native_libs.sh
+
+      - name: Build, self-check (--check), and package .deb + portable .tar.gz
+        run: |
+          chmod +x Linux/Packaging/build_deb.sh
+          bash Linux/Packaging/build_deb.sh
+
+      - name: End-to-end .deb install, installed --check & uninstall smoke test
+        run: |
+          DEB_FILE="$(ls Linux/dist/pipedown_*_amd64.deb | head -n 1)"
+          echo "Inspecting Debian metadata for ${DEB_FILE}:"
+          dpkg-deb --info "${DEB_FILE}"
+          sudo apt-get install -y "./${DEB_FILE}"
+          /usr/bin/pipedown --version
+          /usr/bin/pipedown --check
+          sudo apt-get remove -y pipedown
+          if [[ -e /usr/bin/pipedown ]]; then
+            echo "ERROR: /usr/bin/pipedown remained after package removal!" >&2
+            exit 1
+          fi
+          echo "End-to-end .deb install, --check, and uninstall smoke test PASSED."
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipedown-linux-amd64
+          path: |
+            Linux/dist/pipedown_*_amd64.deb
+            Linux/dist/PipeDown-Portable-linux-x64.tar.gz
+            Linux/dist/SHA256SUMS.txt

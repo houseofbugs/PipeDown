@@ -7,3 +7,6 @@ Installer/*.exe
 selfcheck_report.txt
 AppData/
 Drivers/
+Linux/Native/*.so
+Linux/build_native_tmp/
+Linux/dist/

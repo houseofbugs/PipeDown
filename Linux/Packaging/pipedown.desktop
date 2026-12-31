@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PipeDown
+GenericName=AI Voice Filter & Room-Voice Blocker
+Comment=Local 48 kHz AI voice isolator and room-voice blocker for PipeWire and PulseAudio
+Exec=/usr/bin/pipedown
+Icon=pipedown
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+Keywords=microphone;mic;noise;voice;discord;pipewire;pulseaudio;filter;ai;
+StartupWMClass=PipeDown
+StartupNotify=false

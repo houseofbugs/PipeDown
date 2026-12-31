@@ -27,12 +27,16 @@
   <ItemGroup>
     <Compile Remove="Installer\**" />
     <Compile Remove="dist\**" />
+    <Compile Remove="Linux\**" />
     <EmbeddedResource Remove="Installer\**" />
     <EmbeddedResource Remove="dist\**" />
+    <EmbeddedResource Remove="Linux\**" />
     <None Remove="Installer\**" />
     <None Remove="dist\**" />
+    <None Remove="Linux\**" />
     <Page Remove="Installer\**" />
     <Page Remove="dist\**" />
+    <Page Remove="Linux\**" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.20.1" />
   </ItemGroup>
 
