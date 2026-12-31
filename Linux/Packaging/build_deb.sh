@@ -12,7 +12,7 @@ LINUX_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${LINUX_DIR}/.." && pwd)"
 CSPROJ="${LINUX_DIR}/PipeDown.Linux.csproj"
 OUT_DIST="${LINUX_DIR}/dist"
-STAGE_ROOT="${LINUX_DIR}/build_native_tmp/stage"
+STAGE_ROOT="${PIPEDOWN_STAGE_DIR:-/tmp/pipedown_deb_stage}"
 
 # Extract version from PipeDown.Linux.csproj unless overridden
 RAW_VERSION="${PIPEDOWN_VERSION:-$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "${CSPROJ}" | head -n 1 | tr -d '\r ')}"

@@ -10,7 +10,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINUX_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${LINUX_DIR}/Native"
-WORK_DIR="${LINUX_DIR}/build_native_tmp"
+WORK_DIR="${PIPEDOWN_NATIVE_WORK_DIR:-/tmp/pipedown_native_build}"
 
 mkdir -p "${OUT_DIR}" "${WORK_DIR}"
 
