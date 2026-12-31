@@ -34,8 +34,13 @@ if [[ ! -f "${OUT_DIR}/libdf.so" || "${FORCE_REBUILD:-0}" == "1" ]]; then
     # Ensure `time` crate compiles cleanly on modern Rust toolchains (Rust >= 1.80)
     cargo update -p time >/dev/null 2>&1 || true
 
+    # Enable cdylib crate-type in libDF/Cargo.toml so Cargo builds all dependencies for dynamic linking
+    if ! grep -q 'crate-type' libDF/Cargo.toml; then
+        sed -i '/^\[lib\]$/a crate-type = ["cdylib"]' libDF/Cargo.toml
+    fi
+
     # Build libDF as a C-ABI shared library (.so) exposing df_create / df_process_frame / df_free
-    cargo rustc --release -p deep_filter --lib --no-default-features --features "capi" -- --crate-type cdylib
+    cargo build --release -p deep_filter --lib --no-default-features --features "capi"
 
     DF_SO="target/release/libdf.so"
     if [[ ! -f "${DF_SO}" ]]; then
