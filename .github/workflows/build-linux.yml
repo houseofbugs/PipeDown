@@ -40,19 +40,25 @@ jobs:
             libpulse0 pulseaudio-utils libfontconfig1 libx11-6 libice6 libsm6 \
             python3-pil dpkg-dev
 
-      - name: Cache compiled native Linux DSP libraries (libdf.so & librnnoise.so)
+      - name: Restore cached native Linux DSP libraries (libdf.so & librnnoise.so)
         id: cache-native
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: Linux/Native
           key: linux-native-dsp-ubuntu2204-df0.5.6-rn0.2-${{ hashFiles('Linux/Packaging/build_native_libs.sh') }}
-          save-always: true
 
       - name: Build native Linux DSP libraries (libdf.so & librnnoise.so)
         if: steps.cache-native.outputs.cache-hit != 'true'
         run: |
           chmod +x Linux/Packaging/build_native_libs.sh
           bash Linux/Packaging/build_native_libs.sh
+
+      - name: Save compiled native Linux DSP libraries to cache
+        if: steps.cache-native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Linux/Native
+          key: linux-native-dsp-ubuntu2204-df0.5.6-rn0.2-${{ hashFiles('Linux/Packaging/build_native_libs.sh') }}
 
       - name: Build, self-check (--check), and package .deb + portable .tar.gz
         run: |

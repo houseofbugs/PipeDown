@@ -112,8 +112,9 @@ import sys
 from PIL import Image
 src, out_root = sys.argv[1], sys.argv[2]
 im = Image.open(src).convert("RGBA")
+lanczos = getattr(Image, "Resampling", Image).LANCZOS
 for sz in (256, 128, 64, 48):
-    im.resize((sz, sz), Image.Resampling.LANCZOS).save(f"{out_root}/{sz}x{sz}/apps/pipedown.png")
+    im.resize((sz, sz), lanczos).save(f"{out_root}/{sz}x{sz}/apps/pipedown.png")
 PY
 elif command -v convert >/dev/null 2>&1; then
     for sz in 256 128 64 48; do
