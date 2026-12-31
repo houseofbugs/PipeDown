@@ -10,43 +10,72 @@ public sealed class LinuxMicStateRecord
     public string? OriginalDefaultSourceId { get; set; }
     public string? OriginalPhysicalMicName { get; set; }
     public string? SwitchedVirtualSourceId { get; set; }
+    public string? OwnerId { get; set; }
+    public string? ServerIdentity { get; set; }
     public int? NullSinkModuleId { get; set; }
     public int? RemapSourceModuleId { get; set; }
     public int ProcessId { get; set; }
     public DateTime SwitchedAtUtc { get; set; }
 }
 
+public enum MicRestoreOutcome
+{
+    NoActionNeeded = 0,
+    RestoredVerified = 1,
+    UserSelectedDifferentSource = 2,
+    PendingRecoveryRetained = 3
+}
+
 /// <summary>
-/// Crash-safe default microphone journal for Linux PipeWire / PulseAudio.
-/// Atomically persists the user's real default microphone before switching default source to
-/// PipeDown Microphone, and restores it cleanly on normal exit, SIGTERM/SIGINT, or next startup
-/// if a previous process crashed unexpectedly.
+/// Unified, verified crash-safe default microphone journal for Linux PipeWire / PulseAudio.
+/// - Confirms journal write to disk BEFORE switching default source
+/// - Uses one verified restoration routine across startup recovery, normal exit, and emergency cleanup
+/// - Never overwrites a later manual user default mic selection
+/// - Never falls back blindly to an unrelated physical microphone after a crash
+/// - Retains the journal and flags PendingRecovery whenever readback verification cannot confirm restoration
 /// </summary>
 public static class LinuxMicCrashJournal
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly object SyncLock = new();
 
-    public static void WriteJournalAtomic(LinuxMicStateRecord record, string? overridePath = null)
+    public static bool HasPendingRecovery => ReadJournalSafe() is { UncleanSwitchActive: true };
+
+    public static bool TryWriteJournalAtomic(LinuxMicStateRecord record, string? overridePath = null)
     {
         lock (SyncLock)
         {
-            string path = overridePath ?? AppStorage.LastMicStatePath;
-            string? dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
-            string tmp = path + ".tmp";
-            string json = JsonSerializer.Serialize(record, JsonOptions);
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
+            try
             {
-                sw.Write(json);
-                sw.Flush();
-                fs.Flush(flushToDisk: true);
+                string path = overridePath ?? AppStorage.LastMicStatePath;
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                string tmp = path + ".tmp";
+                string json = JsonSerializer.Serialize(record, JsonOptions);
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
+                {
+                    sw.Write(json);
+                    sw.Flush();
+                    fs.Flush(flushToDisk: true);
+                }
+                File.Move(tmp, path, overwrite: true);
+                return true;
             }
-            File.Move(tmp, path, overwrite: true);
+            catch (Exception ex)
+            {
+                LinuxDiagnosticLogger.Error("Failed to atomically write microphone crash journal", ex);
+                return false;
+            }
         }
+    }
+
+    public static void WriteJournalAtomic(LinuxMicStateRecord record, string? overridePath = null)
+    {
+        if (!TryWriteJournalAtomic(record, overridePath))
+            throw new IOException("Unable to persist microphone crash journal.");
     }
 
     public static LinuxMicStateRecord? ReadJournalSafe(string? overridePath = null)
@@ -98,59 +127,111 @@ public static class LinuxMicCrashJournal
             ? currentDef
             : (existing?.OriginalDefaultSourceId ?? fallbackPhysicalSourceId);
 
+        if (string.IsNullOrWhiteSpace(realSourceId) || LinuxAudioDeviceManager.IsVirtualDeviceName(realSourceId))
+        {
+            LinuxDiagnosticLogger.Warn("Refusing to switch default mic because no non-virtual original source could be recorded.");
+            return false;
+        }
+
         string? realMicName = existing?.OriginalPhysicalMicName ?? fallbackPhysicalName;
 
-        WriteJournalAtomic(new LinuxMicStateRecord
+        bool journaled = TryWriteJournalAtomic(new LinuxMicStateRecord
         {
             UncleanSwitchActive = true,
             OriginalDefaultSourceId = realSourceId,
             OriginalPhysicalMicName = realMicName,
             SwitchedVirtualSourceId = virtualSourceId,
+            OwnerId = handle?.OwnerId,
+            ServerIdentity = handle?.ServerIdentity,
             NullSinkModuleId = handle?.NullSinkModuleId,
             RemapSourceModuleId = handle?.RemapSourceModuleId,
             ProcessId = Environment.ProcessId,
             SwitchedAtUtc = DateTime.UtcNow
         });
 
-        bool switched = LinuxAudioDeviceManager.SetDefaultSource(virtualSourceId);
-        if (!switched)
+        if (!journaled)
+            return false;
+
+        if (!LinuxAudioDeviceManager.SetDefaultSource(virtualSourceId))
         {
             ClearJournal();
             return false;
         }
 
-        LinuxDiagnosticLogger.Info($"Switched Linux default source to '{virtualSourceId}' (journaled real mic='{realSourceId ?? "(none)"}').");
+        // Verify readback actually switched to our virtual source
+        string? verifiedNow = LinuxAudioDeviceManager.GetDefaultSourceName();
+        if (!string.Equals(verifiedNow, virtualSourceId, StringComparison.Ordinal))
+        {
+            LinuxDiagnosticLogger.Warn($"Default source switch to '{virtualSourceId}' did not verify (current='{verifiedNow ?? "(none)"}'); clearing journal.");
+            ClearJournal();
+            return false;
+        }
+
+        LinuxDiagnosticLogger.Info($"Switched Linux default source to '{virtualSourceId}' (journaled real mic='{realSourceId}').");
         return true;
+    }
+
+    /// <summary>
+    /// Single unified, readback-verified restoration routine used by both normal/emergency exit AND startup recovery.
+    /// </summary>
+    public static MicRestoreOutcome RestoreVerifiedDefaultSource(
+        string? fallbackRealMicId,
+        out string? restoredSourceId,
+        string? overridePath = null)
+    {
+        restoredSourceId = null;
+
+        var journal = ReadJournalSafe(overridePath);
+        if (journal?.UncleanSwitchActive != true || string.IsNullOrWhiteSpace(journal.SwitchedVirtualSourceId))
+            return MicRestoreOutcome.NoActionNeeded;
+
+        string? currentDef = LinuxAudioDeviceManager.GetDefaultSourceName();
+        if (string.IsNullOrWhiteSpace(currentDef))
+        {
+            LinuxDiagnosticLogger.Warn("Current default source could not be queried; retaining crash journal for later recovery.");
+            return MicRestoreOutcome.PendingRecoveryRetained;
+        }
+
+        // If the user or desktop switched away from PipeDown's virtual mic, respect their choice!
+        if (!string.Equals(currentDef, journal.SwitchedVirtualSourceId, StringComparison.Ordinal))
+        {
+            LinuxDiagnosticLogger.Info($"Default source is already '{currentDef}' (not '{journal.SwitchedVirtualSourceId}'); respecting user selection and clearing journal.");
+            ClearJournal(overridePath);
+            return MicRestoreOutcome.UserSelectedDifferentSource;
+        }
+
+        string? targetRestore = journal.OriginalDefaultSourceId;
+        if (string.IsNullOrWhiteSpace(targetRestore) || LinuxAudioDeviceManager.IsVirtualDeviceName(targetRestore))
+            targetRestore = fallbackRealMicId;
+
+        if (string.IsNullOrWhiteSpace(targetRestore) || LinuxAudioDeviceManager.IsVirtualDeviceName(targetRestore))
+        {
+            LinuxDiagnosticLogger.Warn("No valid non-virtual original source recorded; retaining crash journal rather than picking an unrelated mic.");
+            return MicRestoreOutcome.PendingRecoveryRetained;
+        }
+
+        if (!LinuxAudioDeviceManager.SetDefaultSource(targetRestore))
+        {
+            LinuxDiagnosticLogger.Warn($"Failed to restore default source to '{targetRestore}'; retaining crash journal.");
+            return MicRestoreOutcome.PendingRecoveryRetained;
+        }
+
+        string? verifiedAfter = LinuxAudioDeviceManager.GetDefaultSourceName();
+        if (!string.Equals(verifiedAfter, targetRestore, StringComparison.Ordinal))
+        {
+            LinuxDiagnosticLogger.Warn($"Default source readback mismatch after restore (expected='{targetRestore}', actual='{verifiedAfter ?? "(none)"}'); retaining journal.");
+            return MicRestoreOutcome.PendingRecoveryRetained;
+        }
+
+        ClearJournal(overridePath);
+        restoredSourceId = targetRestore;
+        LinuxDiagnosticLogger.Info($"Verified restoration of Linux default microphone to '{targetRestore}'.");
+        return MicRestoreOutcome.RestoredVerified;
     }
 
     public static void RestorePhysicalMicAndClearJournal(string? fallbackRealMicId)
     {
-        var journal = ReadJournalSafe();
-        string? targetRestore = journal?.OriginalDefaultSourceId;
-        if (string.IsNullOrWhiteSpace(targetRestore) || LinuxAudioDeviceManager.IsVirtualDeviceName(targetRestore))
-            targetRestore = fallbackRealMicId;
-
-        string? currentDef = LinuxAudioDeviceManager.GetDefaultSourceName();
-        bool needRestore = (journal?.UncleanSwitchActive ?? false) ||
-                           LinuxAudioDeviceManager.IsVirtualDeviceName(currentDef);
-
-        if (needRestore)
-        {
-            if (string.IsNullOrWhiteSpace(targetRestore) || LinuxAudioDeviceManager.IsVirtualDeviceName(targetRestore))
-            {
-                var physical = LinuxAudioDeviceManager.GetCaptureDevices()
-                    .FirstOrDefault(d => !d.IsVirtualCable && !d.IsMonitor);
-                targetRestore = physical?.Id;
-            }
-
-            if (!string.IsNullOrWhiteSpace(targetRestore))
-            {
-                LinuxAudioDeviceManager.SetDefaultSource(targetRestore);
-                LinuxDiagnosticLogger.Info($"Restored Linux default microphone to '{targetRestore}'.");
-            }
-        }
-
-        ClearJournal();
+        _ = RestoreVerifiedDefaultSource(fallbackRealMicId, out _);
     }
 
     public static bool RecoverOnStartupIfStranded(
@@ -162,37 +243,34 @@ public static class LinuxMicCrashJournal
         summary = null;
 
         var journal = ReadJournalSafe();
-        string? currentDef = LinuxAudioDeviceManager.GetDefaultSourceName();
-        bool virtualStranded = LinuxAudioDeviceManager.IsVirtualDeviceName(currentDef);
-
-        if (journal == null && !virtualStranded)
+        if (journal == null)
         {
             LinuxAudioDeviceManager.CleanupOrphanedPipeDownModules();
             return false;
         }
 
-        string? restoreId = journal?.OriginalDefaultSourceId;
-        if (string.IsNullOrWhiteSpace(restoreId) || LinuxAudioDeviceManager.IsVirtualDeviceName(restoreId))
-            restoreId = fallbackRealMicId;
-
-        if (string.IsNullOrWhiteSpace(restoreId) || LinuxAudioDeviceManager.IsVirtualDeviceName(restoreId))
+        var outcome = RestoreVerifiedDefaultSource(fallbackRealMicId, out string? restoredId);
+        if (outcome == MicRestoreOutcome.RestoredVerified)
         {
-            var firstPhysical = LinuxAudioDeviceManager.GetCaptureDevices()
-                .FirstOrDefault(d => !d.IsVirtualCable && !d.IsMonitor);
-            restoreId = firstPhysical?.Id;
+            LinuxAudioDeviceManager.CleanupOrphanedPipeDownModules(expectedOwnerId: journal.OwnerId);
+            recoveredMicId = restoredId;
+            summary = "Recovered your physical microphone after an unexpected previous exit.";
+            return true;
         }
 
-        if (!string.IsNullOrWhiteSpace(restoreId))
+        if (outcome == MicRestoreOutcome.UserSelectedDifferentSource)
         {
-            LinuxAudioDeviceManager.SetDefaultSource(restoreId);
-            recoveredMicId = restoreId;
+            LinuxAudioDeviceManager.CleanupOrphanedPipeDownModules(expectedOwnerId: journal.OwnerId);
+            return false;
         }
 
-        LinuxAudioDeviceManager.CleanupOrphanedPipeDownModules();
-        ClearJournal();
+        if (outcome == MicRestoreOutcome.PendingRecoveryRetained)
+        {
+            // Do NOT destroy the only working virtual route mid-recovery if restoration failed!
+            summary = "Previous microphone could not be restored yet (still unplugged or unavailable). Select your mic in Settings -> Devices.";
+            return true;
+        }
 
-        summary = "Recovered your physical microphone after an unexpected previous exit.";
-        LinuxDiagnosticLogger.Warn($"Startup crash recovery executed: restored='{recoveredMicId ?? "(none)"}', previousDef='{currentDef ?? "(none)"}'.");
-        return true;
+        return false;
     }
 }

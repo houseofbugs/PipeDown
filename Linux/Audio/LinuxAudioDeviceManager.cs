@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using PipeDown.Services;
 
@@ -9,6 +10,7 @@ public sealed class AudioDeviceInfo
 {
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
+    public string? StableHardwareId { get; init; }
     public bool IsDefault { get; init; }
     public bool IsVirtualCable { get; init; }
     public bool IsMonitor { get; init; }
@@ -54,6 +56,7 @@ public sealed class AudioServerInfo
     public bool IsPipeWire { get; init; }
     public string ServerName { get; init; } = "Unavailable";
     public string ServerVersion { get; init; } = "";
+    public string ServerIdentity => $"{ServerName}|{ServerVersion}";
     public string DefaultSource { get; init; } = "";
     public string DefaultSink { get; init; } = "";
     public string? Error { get; init; }
@@ -69,6 +72,8 @@ public sealed class AudioServerInfo
 public sealed class VirtualMicHandle
 {
     public bool Success { get; init; }
+    public string OwnerId { get; init; } = "";
+    public string ServerIdentity { get; init; } = "";
     public string SinkName { get; init; } = LinuxAudioDeviceManager.VirtualSinkName;
     public string SourceName { get; init; } = LinuxAudioDeviceManager.VirtualMicName;
     public int? NullSinkModuleId { get; init; }
@@ -76,11 +81,20 @@ public sealed class VirtualMicHandle
     public Process? FallbackLoopbackProcess { get; init; }
     public string? Error { get; init; }
     public bool UsingMonitorFallback { get; init; }
+    public bool VerifiedVisibleInServer { get; init; }
+}
+
+internal sealed class ParsedModuleRow
+{
+    public uint Id { get; init; }
+    public string ModuleName { get; init; } = "";
+    public string RawArgs { get; init; } = "";
+    public Dictionary<string, string> Args { get; init; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>
-/// PipeWire / PulseAudio device enumeration, virtual microphone lifecycle, default source routing,
-/// and Linux microphone mute/volume health management via locale-locked `pactl`.
+/// PipeWire / PulseAudio device enumeration, ownership-verified virtual microphone lifecycle,
+/// deterministic hardware-identity microphone resolution, and Linux mic health auto-fix via locale-locked `pactl`.
 /// </summary>
 public static class LinuxAudioDeviceManager
 {
@@ -95,12 +109,13 @@ public static class LinuxAudioDeviceManager
     {
         if (string.IsNullOrWhiteSpace(nameOrId))
             return false;
-        return nameOrId.Contains(VirtualMicName, StringComparison.OrdinalIgnoreCase) ||
-               nameOrId.Contains(VirtualSinkName, StringComparison.OrdinalIgnoreCase) ||
-               nameOrId.Contains("PipeDown Microphone", StringComparison.OrdinalIgnoreCase) ||
-               nameOrId.Contains("PipeDown Internal Sink", StringComparison.OrdinalIgnoreCase) ||
-               nameOrId.Contains("PipeDown_Microphone", StringComparison.OrdinalIgnoreCase) ||
-               nameOrId.Contains("PipeDown_Internal_Sink", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(nameOrId, VirtualMicName, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(nameOrId, VirtualSinkName, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(nameOrId, $"{VirtualSinkName}.monitor", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(nameOrId, PipeDownMicName, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(nameOrId, PipeDownInternalSinkName, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(nameOrId, "PipeDown_Microphone", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(nameOrId, "PipeDown_Internal_Sink", StringComparison.OrdinalIgnoreCase);
     }
 
     public static AudioServerInfo GetAudioServerInfo()
@@ -175,6 +190,22 @@ public static class LinuxAudioDeviceManager
         return res.Success;
     }
 
+    public static bool SourceExists(string sourceName, bool includeMonitors = true)
+    {
+        if (string.IsNullOrWhiteSpace(sourceName))
+            return false;
+        var sources = GetCaptureDevices(includeMonitors);
+        return sources.Any(d => string.Equals(d.Id, sourceName, StringComparison.Ordinal));
+    }
+
+    public static bool SinkExists(string sinkName)
+    {
+        if (string.IsNullOrWhiteSpace(sinkName))
+            return false;
+        var sinks = GetRenderDevices();
+        return sinks.Any(d => string.Equals(d.Id, sinkName, StringComparison.Ordinal));
+    }
+
     public static List<AudioDeviceInfo> GetCaptureDevices(bool includeMonitors = false)
     {
         string defaultSource = GetDefaultSourceName() ?? "";
@@ -209,39 +240,54 @@ public static class LinuxAudioDeviceManager
     }
 
     /// <summary>
-    /// Resolves the user's saved microphone without accidentally falling back to a webcam mic during
-    /// boot/hot-plug while a saved USB/wireless headset is still powering on.
+    /// Deterministically resolves the user's saved physical microphone without fuzzy matching or silent fallback:
+    /// 1) Exact Pulse/PipeWire source ID match
+    /// 2) Unique exact stable hardware identity match (bus_path / serial / vendor:product) when supplied
+    /// 3) Unique exact display name match (ONLY if exactly 1 physical source matches; zero substring matching!)
+    /// 4) If a saved preference exists and none match unambiguously -> wait cleanly (return null, waitingForPreferredMic=true)
+    /// 5) Only on fresh installations with no saved preference -> default physical mic or first physical mic
     /// </summary>
     public static AudioDeviceInfo? ResolveSavedOrInitialMicrophone(
         IReadOnlyList<AudioDeviceInfo> captures,
         string? savedId,
         string? savedName,
-        out bool waitingForPreferredMic)
+        out bool waitingForPreferredMic,
+        string? savedHardwareId = null)
     {
         waitingForPreferredMic = false;
         var physical = captures.Where(d => !d.IsVirtualCable && !d.IsMonitor).ToList();
 
         if (!string.IsNullOrWhiteSpace(savedId))
         {
-            var byId = physical.FirstOrDefault(d => string.Equals(d.Id, savedId, StringComparison.OrdinalIgnoreCase));
+            var byId = physical.FirstOrDefault(d => string.Equals(d.Id, savedId, StringComparison.Ordinal));
             if (byId != null)
                 return byId;
         }
 
-        if (!string.IsNullOrWhiteSpace(savedName))
+        if (!string.IsNullOrWhiteSpace(savedHardwareId))
         {
-            var byExactName = physical.FirstOrDefault(d => string.Equals(d.Name, savedName, StringComparison.OrdinalIgnoreCase));
-            if (byExactName != null)
-                return byExactName;
-
-            var byPartial = physical.FirstOrDefault(d =>
-                d.Name.Contains(savedName, StringComparison.OrdinalIgnoreCase) ||
-                savedName.Contains(d.Name, StringComparison.OrdinalIgnoreCase));
-            if (byPartial != null)
-                return byPartial;
+            var byHw = physical
+                .Where(d => !string.IsNullOrWhiteSpace(d.StableHardwareId) &&
+                            string.Equals(d.StableHardwareId, savedHardwareId, StringComparison.Ordinal))
+                .Take(2)
+                .ToArray();
+            if (byHw.Length == 1)
+                return byHw[0];
         }
 
-        bool hasSavedPreference = !string.IsNullOrWhiteSpace(savedId) || !string.IsNullOrWhiteSpace(savedName);
+        if (!string.IsNullOrWhiteSpace(savedName))
+        {
+            var exact = physical
+                .Where(d => string.Equals(d.Name, savedName, StringComparison.OrdinalIgnoreCase))
+                .Take(2)
+                .ToArray();
+            if (exact.Length == 1)
+                return exact[0];
+        }
+
+        bool hasSavedPreference = !string.IsNullOrWhiteSpace(savedId) ||
+                                  !string.IsNullOrWhiteSpace(savedName) ||
+                                  !string.IsNullOrWhiteSpace(savedHardwareId);
         if (hasSavedPreference)
         {
             waitingForPreferredMic = true;
@@ -305,11 +351,10 @@ public static class LinuxAudioDeviceManager
     }
 
     /// <summary>
-    /// Creates a user-space virtual microphone ("PipeDown Microphone") on PipeWire or PulseAudio.
-    /// Uses module-null-sink + module-remap-source so Electron/Discord/WebRTC/Steam recognize it as
-    /// a real Audio/Source microphone rather than hiding it as a .monitor device.
+    /// Creates an ownership-tagged user-space virtual microphone ("PipeDown Microphone") on PipeWire or PulseAudio,
+    /// verifies both sink and source actually become visible in the audio server, and refuses ambiguous cleanup.
     /// </summary>
-    public static VirtualMicHandle EnsureVirtualMicrophone()
+    public static VirtualMicHandle EnsureVirtualMicrophone(string? ownerToken = null)
     {
         var server = GetAudioServerInfo();
         if (!server.IsAvailable)
@@ -321,7 +366,9 @@ public static class LinuxAudioDeviceManager
             };
         }
 
-        // Remove stale PipeDown virtual modules from any prior crashed session so we never duplicate
+        string ownerId = string.IsNullOrWhiteSpace(ownerToken) ? Guid.NewGuid().ToString("N")[..12] : ownerToken;
+
+        // Clean up exact PipeDown-named virtual modules left over from an ungraceful prior exit
         CleanupOrphanedPipeDownModules();
 
         // 1. Create the internal 48 kHz mono null sink that PipeDown writes cleaned audio into
@@ -331,25 +378,42 @@ public static class LinuxAudioDeviceManager
             "rate=48000",
             "channels=1",
             "channel_map=mono",
-            "sink_properties=\"device.description='PipeDown Internal Sink'\""
+            $"sink_properties=\"device.description='PipeDown Internal Sink' pipedown.owner={ownerId}\""
         ]);
 
         if (!sinkRes.Success || !int.TryParse(sinkRes.StdOut.Trim(), out int sinkModId))
         {
-            // Retry without nested quotes for older pactl parsers
             sinkRes = RunPactl([
                 "load-module", "module-null-sink",
                 $"sink_name={VirtualSinkName}",
                 "rate=48000",
                 "channels=1",
-                "sink_properties=device.description=PipeDown_Internal_Sink"
+                $"sink_properties=\"device.description='PipeDown Internal Sink'\""
             ]);
             if (!sinkRes.Success || !int.TryParse(sinkRes.StdOut.Trim(), out sinkModId))
             {
-                string err = string.IsNullOrWhiteSpace(sinkRes.StdErr) ? "Failed to create module-null-sink" : sinkRes.StdErr.Trim();
-                LinuxDiagnosticLogger.Error($"EnsureVirtualMicrophone failed creating null sink: {err}");
-                return new VirtualMicHandle { Success = false, Error = err };
+                sinkRes = RunPactl([
+                    "load-module", "module-null-sink",
+                    $"sink_name={VirtualSinkName}",
+                    "rate=48000",
+                    "channels=1",
+                    "sink_properties=device.description=PipeDown_Internal_Sink"
+                ]);
+                if (!sinkRes.Success || !int.TryParse(sinkRes.StdOut.Trim(), out sinkModId))
+                {
+                    string err = string.IsNullOrWhiteSpace(sinkRes.StdErr) ? "Failed to create module-null-sink" : sinkRes.StdErr.Trim();
+                    LinuxDiagnosticLogger.Error($"EnsureVirtualMicrophone failed creating null sink: {err}");
+                    return new VirtualMicHandle { Success = false, Error = err };
+                }
             }
+        }
+
+        // Verify sink visibility
+        bool sinkVisible = WaitUntil(() => SinkExists(VirtualSinkName), 1200);
+        if (!sinkVisible)
+        {
+            UnloadModuleIfVerified((uint)sinkModId, "module-null-sink", VirtualSinkName, null);
+            return new VirtualMicHandle { Success = false, Error = $"Created module-null-sink #{sinkModId}, but sink '{VirtualSinkName}' never became visible." };
         }
 
         // 2. Expose the sink monitor as a genuine Audio/Source microphone named "PipeDown Microphone"
@@ -360,58 +424,68 @@ public static class LinuxAudioDeviceManager
             "rate=48000",
             "channels=1",
             "channel_map=mono",
-            "source_properties=\"device.description='PipeDown Microphone'\""
+            $"source_properties=\"device.description='PipeDown Microphone' pipedown.owner={ownerId}\""
         ]);
 
-        if (remapRes.Success && int.TryParse(remapRes.StdOut.Trim(), out int remapModId))
+        if (!remapRes.Success || !int.TryParse(remapRes.StdOut.Trim(), out int remapModId))
         {
-            // Ensure neither the internal sink nor virtual mic starts muted
-            RunPactl(["set-sink-mute", VirtualSinkName, "0"]);
-            RunPactl(["set-sink-volume", VirtualSinkName, "100%"]);
-            RunPactl(["set-source-mute", VirtualMicName, "0"]);
-            RunPactl(["set-source-volume", VirtualMicName, "100%"]);
-
-            LinuxDiagnosticLogger.Info($"Created Linux virtual mic '{VirtualMicName}' (sinkMod={sinkModId}, remapMod={remapModId}, server={server.DisplayLabel}).");
-            return new VirtualMicHandle
+            remapRes = RunPactl([
+                "load-module", "module-remap-source",
+                $"master={VirtualSinkName}.monitor",
+                $"source_name={VirtualMicName}",
+                "rate=48000",
+                "channels=1",
+                "source_properties=\"device.description='PipeDown Microphone'\""
+            ]);
+            if (!remapRes.Success || !int.TryParse(remapRes.StdOut.Trim(), out remapModId))
             {
-                Success = true,
-                SinkName = VirtualSinkName,
-                SourceName = VirtualMicName,
-                NullSinkModuleId = sinkModId,
-                RemapSourceModuleId = remapModId
-            };
+                remapRes = RunPactl([
+                    "load-module", "module-remap-source",
+                    $"master={VirtualSinkName}.monitor",
+                    $"source_name={VirtualMicName}",
+                    "rate=48000",
+                    "channels=1",
+                    "source_properties=device.description=PipeDown_Microphone"
+                ]);
+                if (!remapRes.Success || !int.TryParse(remapRes.StdOut.Trim(), out remapModId))
+                {
+                    remapModId = -1;
+                }
+            }
         }
 
-        // Retry remap-source without spaces in description for strict parsers
-        var remapRetry = RunPactl([
-            "load-module", "module-remap-source",
-            $"master={VirtualSinkName}.monitor",
-            $"source_name={VirtualMicName}",
-            "rate=48000",
-            "channels=1",
-            "source_properties=device.description=PipeDown_Microphone"
-        ]);
-        if (remapRetry.Success && int.TryParse(remapRetry.StdOut.Trim(), out int remapModId2))
+        if (remapModId >= 0)
         {
-            RunPactl(["set-sink-mute", VirtualSinkName, "0"]);
-            RunPactl(["set-sink-volume", VirtualSinkName, "100%"]);
-            RunPactl(["set-source-mute", VirtualMicName, "0"]);
-            RunPactl(["set-source-volume", VirtualMicName, "100%"]);
-
-            LinuxDiagnosticLogger.Info($"Created Linux virtual mic '{VirtualMicName}' via compact props (sinkMod={sinkModId}, remapMod={remapModId2}).");
-            return new VirtualMicHandle
+            bool sourceVisible = WaitUntil(() => SourceExists(VirtualMicName, includeMonitors: false), 1500);
+            if (sourceVisible)
             {
-                Success = true,
-                SinkName = VirtualSinkName,
-                SourceName = VirtualMicName,
-                NullSinkModuleId = sinkModId,
-                RemapSourceModuleId = remapModId2
-            };
+                RunPactl(["set-sink-mute", VirtualSinkName, "0"]);
+                RunPactl(["set-sink-volume", VirtualSinkName, "100%"]);
+                RunPactl(["set-source-mute", VirtualMicName, "0"]);
+                RunPactl(["set-source-volume", VirtualMicName, "100%"]);
+
+                LinuxDiagnosticLogger.Info($"Created verified Linux virtual mic '{VirtualMicName}' (owner={ownerId}, sinkMod={sinkModId}, remapMod={remapModId}, server={server.DisplayLabel}).");
+                return new VirtualMicHandle
+                {
+                    Success = true,
+                    OwnerId = ownerId,
+                    ServerIdentity = server.ServerIdentity,
+                    SinkName = VirtualSinkName,
+                    SourceName = VirtualMicName,
+                    NullSinkModuleId = sinkModId,
+                    RemapSourceModuleId = remapModId,
+                    VerifiedVisibleInServer = true
+                };
+            }
+
+            // Remap module loaded but source node never appeared -> clean up remap module and try fallback
+            UnloadModuleIfVerified((uint)remapModId, "module-remap-source", VirtualMicName, $"{VirtualSinkName}.monitor");
         }
 
-        // Fallback 3: try pw-loopback on PipeWire if module-remap-source is absent
+        // Fallback 2: pw-loopback on PipeWire with async stdout/stderr draining and verified source visibility
         if (server.IsPipeWire)
         {
+            Process? pwProc = null;
             try
             {
                 var psi = new ProcessStartInfo("pw-loopback")
@@ -425,102 +499,322 @@ public static class LinuxAudioDeviceManager
                 psi.ArgumentList.Add($"node.target={VirtualSinkName}");
                 psi.ArgumentList.Add("--playback-props");
                 psi.ArgumentList.Add($"media.class=Audio/Source node.name={VirtualMicName} node.description=\"PipeDown Microphone\"");
-                var pwProc = Process.Start(psi);
-                if (pwProc != null && !pwProc.HasExited)
+                pwProc = Process.Start(psi);
+                if (pwProc != null)
                 {
-                    Thread.Sleep(250);
-                    if (!pwProc.HasExited)
+                    // Drain child streams asynchronously to prevent pipe deadlocks
+                    _ = pwProc.StandardOutput.ReadToEndAsync().ContinueWith(_ => { }, TaskContinuationOptions.None);
+                    _ = pwProc.StandardError.ReadToEndAsync().ContinueWith(_ => { }, TaskContinuationOptions.None);
+
+                    bool appeared = WaitUntil(() => !pwProc.HasExited && SourceExists(VirtualMicName, includeMonitors: false), 1500);
+                    if (appeared && !pwProc.HasExited)
                     {
                         RunPactl(["set-sink-mute", VirtualSinkName, "0"]);
                         RunPactl(["set-sink-volume", VirtualSinkName, "100%"]);
-                        LinuxDiagnosticLogger.Info($"Created PipeWire virtual mic via pw-loopback fallback (sinkMod={sinkModId}, pid={pwProc.Id}).");
+                        LinuxDiagnosticLogger.Info($"Created verified PipeWire virtual mic via pw-loopback (owner={ownerId}, sinkMod={sinkModId}, pid={pwProc.Id}).");
                         return new VirtualMicHandle
                         {
                             Success = true,
+                            OwnerId = ownerId,
+                            ServerIdentity = server.ServerIdentity,
                             SinkName = VirtualSinkName,
                             SourceName = VirtualMicName,
                             NullSinkModuleId = sinkModId,
-                            FallbackLoopbackProcess = pwProc
+                            FallbackLoopbackProcess = pwProc,
+                            VerifiedVisibleInServer = true
                         };
                     }
+
+                    // Failed to appear or exited prematurely -> terminate helper cleanly!
+                    try { if (!pwProc.HasExited) pwProc.Kill(entireProcessTree: true); } catch { }
+                    try { pwProc.Dispose(); } catch { }
+                    pwProc = null;
                 }
             }
             catch (Exception ex)
             {
                 LinuxDiagnosticLogger.Warn($"pw-loopback fallback unavailable: {ex.Message}");
+                if (pwProc != null)
+                {
+                    try { if (!pwProc.HasExited) pwProc.Kill(entireProcessTree: true); } catch { }
+                    try { pwProc.Dispose(); } catch { }
+                }
             }
         }
 
-        // Final fallback: expose the null sink monitor directly
+        // Final fallback: raw monitor source — explicitly flagged as UsingMonitorFallback so UI/status never misrepresents it!
+        string monitorName = $"{VirtualSinkName}.monitor";
+        bool monVisible = WaitUntil(() => SourceExists(monitorName, includeMonitors: true), 1000);
         RunPactl(["set-sink-mute", VirtualSinkName, "0"]);
         RunPactl(["set-sink-volume", VirtualSinkName, "100%"]);
-        LinuxDiagnosticLogger.Warn($"module-remap-source failed ({remapRes.StdErr.Trim()}); falling back to '{VirtualSinkName}.monitor'.");
+        LinuxDiagnosticLogger.Warn($"module-remap-source unavailable ({remapRes.StdErr.Trim()}); falling back to monitor source '{monitorName}' (visible={monVisible}).");
         return new VirtualMicHandle
         {
-            Success = true,
+            Success = monVisible,
+            OwnerId = ownerId,
+            ServerIdentity = server.ServerIdentity,
             SinkName = VirtualSinkName,
-            SourceName = $"{VirtualSinkName}.monitor",
+            SourceName = monitorName,
             NullSinkModuleId = sinkModId,
-            UsingMonitorFallback = true
+            UsingMonitorFallback = true,
+            VerifiedVisibleInServer = monVisible,
+            Error = monVisible ? null : "Virtual sink monitor source did not appear in audio server."
         };
     }
 
     public static void DestroyVirtualMicrophone(VirtualMicHandle? handle)
     {
-        if (handle != null)
-        {
-            try
-            {
-                if (handle.FallbackLoopbackProcess != null && !handle.FallbackLoopbackProcess.HasExited)
-                    handle.FallbackLoopbackProcess.Kill(entireProcessTree: true);
-            }
-            catch { }
+        if (handle == null)
+            return;
 
-            if (handle.RemapSourceModuleId.HasValue)
-                RunPactl(["unload-module", handle.RemapSourceModuleId.Value.ToString(CultureInfo.InvariantCulture)]);
-            if (handle.NullSinkModuleId.HasValue)
-                RunPactl(["unload-module", handle.NullSinkModuleId.Value.ToString(CultureInfo.InvariantCulture)]);
+        try
+        {
+            if (handle.FallbackLoopbackProcess != null)
+            {
+                if (!handle.FallbackLoopbackProcess.HasExited)
+                    handle.FallbackLoopbackProcess.Kill(entireProcessTree: true);
+                handle.FallbackLoopbackProcess.Dispose();
+            }
+        }
+        catch { }
+
+        // Verify current module table before unloading ANY cached module ID (protects against recycled IDs after server restart!)
+        var liveModules = ListParsedModules();
+        var serverNow = GetAudioServerInfo();
+        bool serverMatches = string.IsNullOrWhiteSpace(handle.ServerIdentity) ||
+                             !serverNow.IsAvailable ||
+                             string.Equals(serverNow.ServerIdentity, handle.ServerIdentity, StringComparison.Ordinal);
+
+        if (serverMatches)
+        {
+            if (handle.RemapSourceModuleId is >= 0)
+            {
+                UnloadVerifiedFromSnapshot(
+                    liveModules,
+                    (uint)handle.RemapSourceModuleId.Value,
+                    "module-remap-source",
+                    expectedPrimaryArgKey: "source_name",
+                    expectedPrimaryArgVal: VirtualMicName,
+                    expectedMasterVal: $"{VirtualSinkName}.monitor",
+                    expectedOwnerId: handle.OwnerId);
+            }
+
+            if (handle.NullSinkModuleId is >= 0)
+            {
+                UnloadVerifiedFromSnapshot(
+                    liveModules,
+                    (uint)handle.NullSinkModuleId.Value,
+                    "module-null-sink",
+                    expectedPrimaryArgKey: "sink_name",
+                    expectedPrimaryArgVal: VirtualSinkName,
+                    expectedMasterVal: null,
+                    expectedOwnerId: handle.OwnerId);
+            }
+        }
+        else
+        {
+            LinuxDiagnosticLogger.Warn($"Skipping cached module ID unload because audio server changed ('{handle.ServerIdentity}' -> '{serverNow.ServerIdentity}').");
         }
 
-        CleanupOrphanedPipeDownModules();
+        // Also clean any verified exact PipeDown virtual pair matching this owner (or exact unowned PipeDown node pair)
+        CleanupOrphanedPipeDownModules(expectedOwnerId: handle.OwnerId);
     }
 
-    public static void CleanupOrphanedPipeDownModules()
+    /// <summary>
+    /// Removes ONLY exact PipeDown-created virtual mic modules:
+    /// - module-remap-source with exact source_name=pipedown_virtual_mic AND master=pipedown_virtual_sink.monitor
+    /// - module-null-sink with exact sink_name=pipedown_virtual_sink
+    /// Refuses substring matches, unrelated module types (e.g. module-loopback), or modules owned by a different owner token.
+    /// </summary>
+    public static void CleanupOrphanedPipeDownModules(string? expectedOwnerId = null)
+    {
+        var modules = ListParsedModules();
+        var remapIds = new List<uint>();
+        var sinkIds = new List<uint>();
+
+        foreach (var mod in modules)
+        {
+            if (!OwnerMatchesIfPresent(mod.RawArgs, expectedOwnerId))
+                continue;
+
+            if (string.Equals(mod.ModuleName, "module-remap-source", StringComparison.Ordinal) &&
+                mod.Args.TryGetValue("source_name", out string? srcName) &&
+                string.Equals(srcName, VirtualMicName, StringComparison.Ordinal) &&
+                mod.Args.TryGetValue("master", out string? master) &&
+                string.Equals(master, $"{VirtualSinkName}.monitor", StringComparison.Ordinal))
+            {
+                remapIds.Add(mod.Id);
+            }
+            else if (string.Equals(mod.ModuleName, "module-null-sink", StringComparison.Ordinal) &&
+                     mod.Args.TryGetValue("sink_name", out string? sinkName) &&
+                     string.Equals(sinkName, VirtualSinkName, StringComparison.Ordinal))
+            {
+                sinkIds.Add(mod.Id);
+            }
+        }
+
+        // Strictly unload remap sources BEFORE unloading the null sink they depend on
+        foreach (uint id in remapIds)
+            RunPactl(["unload-module", id.ToString(CultureInfo.InvariantCulture)]);
+        foreach (uint id in sinkIds)
+            RunPactl(["unload-module", id.ToString(CultureInfo.InvariantCulture)]);
+    }
+
+    private static void UnloadModuleIfVerified(uint moduleId, string expectedModuleName, string expectedNameVal, string? expectedMasterVal)
+    {
+        string key = expectedModuleName == "module-remap-source" ? "source_name" : "sink_name";
+        UnloadVerifiedFromSnapshot(ListParsedModules(), moduleId, expectedModuleName, key, expectedNameVal, expectedMasterVal, expectedOwnerId: null);
+    }
+
+    private static void UnloadVerifiedFromSnapshot(
+        List<ParsedModuleRow> liveModules,
+        uint moduleId,
+        string expectedModuleName,
+        string expectedPrimaryArgKey,
+        string expectedPrimaryArgVal,
+        string? expectedMasterVal,
+        string? expectedOwnerId)
+    {
+        var match = liveModules.FirstOrDefault(m => m.Id == moduleId);
+        if (match == null)
+            return;
+
+        if (!string.Equals(match.ModuleName, expectedModuleName, StringComparison.Ordinal))
+            return;
+
+        if (!match.Args.TryGetValue(expectedPrimaryArgKey, out string? actualVal) ||
+            !string.Equals(actualVal, expectedPrimaryArgVal, StringComparison.Ordinal))
+            return;
+
+        if (expectedMasterVal != null &&
+            (!match.Args.TryGetValue("master", out string? actualMaster) ||
+             !string.Equals(actualMaster, expectedMasterVal, StringComparison.Ordinal)))
+            return;
+
+        if (!OwnerMatchesIfPresent(match.RawArgs, expectedOwnerId))
+            return;
+
+        RunPactl(["unload-module", moduleId.ToString(CultureInfo.InvariantCulture)]);
+    }
+
+    private static bool OwnerMatchesIfPresent(string rawArgs, string? expectedOwnerId)
+    {
+        if (string.IsNullOrWhiteSpace(expectedOwnerId))
+            return true;
+
+        var m = Regex.Match(rawArgs, @"pipedown\.owner=([A-Za-z0-9_-]+)");
+        if (!m.Success)
+            return true; // legacy/compact fallback without owner property still verified by exact module type + exact args
+
+        return string.Equals(m.Groups[1].Value, expectedOwnerId, StringComparison.Ordinal);
+    }
+
+    internal static List<ParsedModuleRow> ListParsedModules()
     {
         var res = RunPactl(["list", "short", "modules"]);
         if (!res.Success)
-            return;
+            return [];
 
-        var remapIds = new List<string>();
-        var sinkIds = new List<string>();
+        return ParseShortModuleRows(res.StdOut);
+    }
 
-        foreach (string line in res.StdOut.Split('\n'))
+    internal static List<ParsedModuleRow> ParseShortModuleRows(string pactlShortModulesOutput)
+    {
+        var rows = new List<ParsedModuleRow>();
+        foreach (string line in pactlShortModulesOutput.Split('\n'))
         {
             if (string.IsNullOrWhiteSpace(line))
                 continue;
 
-            bool isPipeDown = line.Contains(VirtualMicName, StringComparison.OrdinalIgnoreCase) ||
-                              line.Contains(VirtualSinkName, StringComparison.OrdinalIgnoreCase);
-            if (!isPipeDown)
+            string[] cols = line.TrimEnd('\r').Split('\t', 4);
+            if (cols.Length < 3 || !uint.TryParse(cols[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out uint modId))
                 continue;
 
-            string[] cols = line.Split('\t', StringSplitOptions.RemoveEmptyEntries);
-            if (cols.Length < 2)
-                continue;
-
-            string modId = cols[0].Trim();
             string modName = cols[1].Trim();
-            if (modName.Contains("remap-source", StringComparison.OrdinalIgnoreCase))
-                remapIds.Add(modId);
-            else
-                sinkIds.Add(modId);
+            string rawArgs = cols[2];
+            rows.Add(new ParsedModuleRow
+            {
+                Id = modId,
+                ModuleName = modName,
+                RawArgs = rawArgs,
+                Args = ParseModuleKeyValues(rawArgs)
+            });
         }
+        return rows;
+    }
 
-        // Unload remap sources BEFORE unloading the null sink they depend on
-        foreach (string id in remapIds)
-            RunPactl(["unload-module", id]);
-        foreach (string id in sinkIds)
-            RunPactl(["unload-module", id]);
+    internal static Dictionary<string, string> ParseModuleKeyValues(string rawArgs)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(rawArgs))
+            return map;
+
+        int i = 0;
+        int len = rawArgs.Length;
+        var token = new StringBuilder();
+        while (i < len)
+        {
+            while (i < len && char.IsWhiteSpace(rawArgs[i])) i++;
+            if (i >= len) break;
+
+            token.Clear();
+            char quote = '\0';
+            while (i < len)
+            {
+                char c = rawArgs[i];
+                if (quote != '\0')
+                {
+                    if (c == '\\' && i + 1 < len)
+                    {
+                        token.Append(rawArgs[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    if (c == quote)
+                    {
+                        quote = '\0';
+                        i++;
+                        continue;
+                    }
+                    token.Append(c);
+                    i++;
+                }
+                else
+                {
+                    if (char.IsWhiteSpace(c)) break;
+                    if (c is '"' or '\'')
+                    {
+                        quote = c;
+                        i++;
+                        continue;
+                    }
+                    token.Append(c);
+                    i++;
+                }
+            }
+
+            string t = token.ToString();
+            int eq = t.IndexOf('=');
+            if (eq > 0)
+            {
+                string k = t[..eq];
+                string v = t[(eq + 1)..];
+                map[k] = v;
+            }
+        }
+        return map;
+    }
+
+    private static bool WaitUntil(Func<bool> predicate, int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (predicate())
+                return true;
+            Thread.Sleep(60);
+        }
+        return predicate();
     }
 
     private static List<AudioDeviceInfo> ParsePactlDevices(string pactlOutput, bool isSource, string defaultName)
@@ -532,6 +826,11 @@ public static class LinuxAudioDeviceManager
         string? name = null;
         string? desc = null;
         string? monitorOf = null;
+        string? busPath = null;
+        string? serial = null;
+        string? vendorId = null;
+        string? productId = null;
+        string? alsaLongCard = null;
         bool inBlock = false;
 
         void Commit()
@@ -547,16 +846,32 @@ public static class LinuxAudioDeviceManager
             cleanDesc = cleanDesc.Replace("PipeDown_Microphone", PipeDownMicName)
                                  .Replace("PipeDown_Internal_Sink", PipeDownInternalSinkName);
 
+            string? stableHw = !string.IsNullOrWhiteSpace(serial)
+                ? $"serial:{serial}"
+                : !string.IsNullOrWhiteSpace(busPath)
+                    ? $"bus:{busPath}"
+                    : (!string.IsNullOrWhiteSpace(vendorId) && !string.IsNullOrWhiteSpace(productId))
+                        ? $"usb:{vendorId}:{productId}:{alsaLongCard ?? ""}"
+                        : null;
+
             bool isVirt = IsVirtualDeviceName(name) || IsVirtualDeviceName(cleanDesc);
             list.Add(new AudioDeviceInfo
             {
                 Id = name,
                 Name = cleanDesc,
-                IsDefault = string.Equals(name, defaultName, StringComparison.OrdinalIgnoreCase),
+                StableHardwareId = stableHw,
+                IsDefault = string.Equals(name, defaultName, StringComparison.Ordinal),
                 IsVirtualCable = isVirt,
                 IsMonitor = isMonitor,
                 Index = currentIdx
             });
+        }
+
+        static string ExtractQuotedProp(string line, string key)
+        {
+            int idx = line.IndexOf('=');
+            if (idx < 0) return "";
+            return line[(idx + 1)..].Trim().Trim('"');
         }
 
         foreach (string rawLine in pactlOutput.Split('\n'))
@@ -569,6 +884,11 @@ public static class LinuxAudioDeviceManager
                 name = null;
                 desc = null;
                 monitorOf = null;
+                busPath = null;
+                serial = null;
+                vendorId = null;
+                productId = null;
+                alsaLongCard = null;
                 _ = int.TryParse(trimmed[headerPrefix.Length..].Trim(), out currentIdx);
                 continue;
             }
@@ -582,6 +902,16 @@ public static class LinuxAudioDeviceManager
                 desc = trimmed["Description:".Length..].Trim();
             else if (trimmed.StartsWith("Monitor of Sink:", StringComparison.OrdinalIgnoreCase))
                 monitorOf = trimmed["Monitor of Sink:".Length..].Trim();
+            else if (trimmed.StartsWith("device.bus_path =", StringComparison.OrdinalIgnoreCase))
+                busPath = ExtractQuotedProp(trimmed, "device.bus_path");
+            else if (trimmed.StartsWith("device.serial =", StringComparison.OrdinalIgnoreCase))
+                serial = ExtractQuotedProp(trimmed, "device.serial");
+            else if (trimmed.StartsWith("device.vendor.id =", StringComparison.OrdinalIgnoreCase))
+                vendorId = ExtractQuotedProp(trimmed, "device.vendor.id");
+            else if (trimmed.StartsWith("device.product.id =", StringComparison.OrdinalIgnoreCase))
+                productId = ExtractQuotedProp(trimmed, "device.product.id");
+            else if (trimmed.StartsWith("alsa.long_card_name =", StringComparison.OrdinalIgnoreCase))
+                alsaLongCard = ExtractQuotedProp(trimmed, "alsa.long_card_name");
         }
 
         Commit();

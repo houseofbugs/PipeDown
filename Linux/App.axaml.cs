@@ -19,6 +19,7 @@ public sealed partial class App : Application
     private NativeMenuItem? _trayWhisperItem;
     private NativeMenuItem? _trayMiniBarItem;
     private MainWindow? _mainWindow;
+    private int _quitInitiated;
 
     public override void Initialize()
     {
@@ -99,7 +100,7 @@ public sealed partial class App : Application
             menu.Items.Add(_trayMuteItem);
 
             _trayModeItem = new NativeMenuItem("Mode: Any Voice (Shared PC)");
-            _trayModeItem.Click += (_, _) => controller.SetUniversalMode(!controller.Settings.UniversalVoiceMode, notify: true);
+            _trayModeItem.Click += (_, _) => _ = controller.TrySetUniversalMode(!controller.Settings.UniversalVoiceMode, notify: true);
             menu.Items.Add(_trayModeItem);
 
             _trayWhisperItem = new NativeMenuItem("Whisper Boost: OFF");
@@ -163,15 +164,20 @@ public sealed partial class App : Application
         if (_trayMuteItem != null)
             _trayMuteItem.Header = controller.Engine.MicMuted ? "Unmute Microphone (MUTED)" : "Mute Microphone";
         if (_trayModeItem != null)
+        {
             _trayModeItem.Header = controller.Settings.UniversalVoiceMode
-                ? "Switch to My Voice (Voice Lock)"
+                ? (controller.HasUsableTargetProfile() ? "Switch to My Voice (Voice Lock)" : "My Voice (Record Voice First)")
                 : "Switch to Any Voice (Shared PC)";
+        }
         if (_trayWhisperItem != null)
             _trayWhisperItem.Header = controller.Settings.WhisperBoostEnabled ? "Whisper Boost: ON ✓" : "Whisper Boost: OFF";
     }
 
     public void QuitApplication(PipeDownController controller, IClassicDesktopStyleApplicationLifetime desktop)
     {
+        if (Interlocked.Exchange(ref _quitInitiated, 1) != 0)
+            return;
+
         _mainWindow?.AllowRealClose();
         try { _trayIcon?.Dispose(); } catch { }
         controller.EmergencyCleanup();

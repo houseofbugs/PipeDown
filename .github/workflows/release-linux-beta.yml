@@ -1,13 +1,10 @@
 name: Release Linux Beta (.deb Pre-Release)
 
 on:
-  push:
-    tags:
-      - 'v*-linux-beta*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Linux beta pre-release tag (e.g. v1.3.0-linux-beta.1)'
+        description: 'Linux beta pre-release tag (e.g. v1.3.0-linux-beta.2)'
         required: true
 
 permissions:

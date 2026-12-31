@@ -14,11 +14,12 @@ public enum HotkeyAction
 }
 
 /// <summary>
-/// Linux global hotkey manager:
-/// - On X11 sessions (and XWayland where permitted), binds non-blocking global keys via libX11.so.6
-///   (XGrabKey / XNextEvent) with synthetic key-repeat filtering so Hold-to-Mute &amp; Hold-to-Talk work cleanly.
-/// - On pure Wayland sessions (which block global key snooping by design), stays cleanly idle while
-///   PipeDown's Unix-socket CLI (`pipedown --toggle-mute`, `--toggle-mode`, etc.) provides instant WM bindings.
+/// Hardened Linux global hotkey manager:
+/// - On X11 sessions, owns the X11 Display connection strictly on the event thread (zero cross-thread XCloseDisplay)
+/// - Never joins worker threads while holding _lock (zero shutdown/rebind deadlock)
+/// - Releases any held keys and emits ListenerLost on rebind, stop, or X11 disconnect so Push-to-Talk stays safe
+/// - Suppresses stale callbacks via a monotonic binding generation counter
+/// - On pure Wayland sessions, stays cleanly idle while PipeDown CLI IPC provides instant compositor shortcuts
 /// </summary>
 public sealed class LinuxHotkeyManager : IDisposable
 {
@@ -26,8 +27,8 @@ public sealed class LinuxHotkeyManager : IDisposable
     public const uint MOD_CONTROL = 0x0004;
     public const uint MOD_ALT = 0x0008;
     public const uint MOD_SUPER = 0x0040;
-    private const uint LockMask = 0x0002;    // CapsLock
-    private const uint Mod2Mask = 0x0010;    // NumLock
+    private const uint LockMask = 0x0002;
+    private const uint Mod2Mask = 0x0010;
     private const uint RelevantModMask = MOD_SHIFT | MOD_CONTROL | MOD_ALT | MOD_SUPER;
 
     private const int KeyPressEvent = 2;
@@ -93,15 +94,16 @@ public sealed class LinuxHotkeyManager : IDisposable
     private readonly List<HotkeyBinding> _bindings = [];
     private readonly bool _enableX11Backend;
 
-    private IntPtr _display;
-    private nuint _rootWindow;
+    private long _bindingGeneration;
+    private CancellationTokenSource? _loopCts;
     private Thread? _eventThread;
-    private volatile bool _running;
-    private bool _x11Active;
+    private volatile bool _x11Active;
+    private volatile string? _lastBackendError;
     private bool _disposed;
 
     public bool IsWaylandSession => LinuxDesktopServices.IsWaylandSession;
     public bool IsX11ListenerActive => _x11Active;
+    public string? LastBackendError => _lastBackendError;
     public int ActiveBindingCount { get { lock (_lock) return _bindings.Count; } }
 
     public string BackendStatusLabel
@@ -110,6 +112,8 @@ public sealed class LinuxHotkeyManager : IDisposable
         {
             if (IsWaylandSession)
                 return "Wayland session — bind PipeDown CLI commands in your desktop/WM shortcuts";
+            if (!string.IsNullOrWhiteSpace(_lastBackendError))
+                return $"X11 Global Hotkeys unavailable ({_lastBackendError})";
             if (_x11Active)
                 return $"X11 Global Hotkeys active ({ActiveBindingCount} bound)";
             if (!LinuxDesktopServices.HasX11Display)
@@ -120,10 +124,17 @@ public sealed class LinuxHotkeyManager : IDisposable
 
     public event Action<HotkeyAction>? HotkeyPressed;
     public event Action<HotkeyAction>? HotkeyReleased;
+    public event Action<string>? ListenerLost;
 
     public LinuxHotkeyManager(bool enableX11Backend = true)
     {
         _enableX11Backend = enableX11Backend && OperatingSystem.IsLinux() && !IsWaylandSession && LinuxDesktopServices.HasX11Display;
+    }
+
+    public bool HasBindingFor(HotkeyAction action)
+    {
+        lock (_lock)
+            return _bindings.Any(b => b.Action == action);
     }
 
     public void ApplyBindings(
@@ -135,10 +146,25 @@ public sealed class LinuxHotkeyManager : IDisposable
         string? toggleWhisperBoost = null,
         string? toggleVoiceMode = null)
     {
+        // Step 1: Stop old X11 loop cleanly WITHOUT holding _lock during Thread.Join!
+        var releasedOnStop = StopX11LoopAndReleaseHeldKeys();
+
+        foreach (var act in releasedOnStop)
+            try { HotkeyReleased?.Invoke(act); } catch { }
+
+        List<HotkeyBinding> snapshot;
+        long gen;
+        CancellationTokenSource? newCts = null;
+
         lock (_lock)
         {
-            StopX11LoopLocked();
+            if (_disposed)
+                return;
+
             _bindings.Clear();
+            _lastBackendError = null;
+            _bindingGeneration++;
+            gen = _bindingGeneration;
 
             TryAddBindingLocked(HotkeyAction.ToggleIsolation, toggleIsolation);
             TryAddBindingLocked(HotkeyAction.PresetFullMuzzle, presetFullMuzzle);
@@ -148,9 +174,52 @@ public sealed class LinuxHotkeyManager : IDisposable
             TryAddBindingLocked(HotkeyAction.ToggleWhisperBoost, toggleWhisperBoost);
             TryAddBindingLocked(HotkeyAction.ToggleVoiceMode, toggleVoiceMode);
 
-            if (_bindings.Count > 0 && _enableX11Backend)
-                StartX11LoopLocked();
+            if (_bindings.Count == 0 || !_enableX11Backend)
+                return;
+
+            snapshot = _bindings.ToList();
+            newCts = new CancellationTokenSource();
+            _loopCts = newCts;
+            _eventThread = new Thread(() => RunX11ThreadOwned(snapshot, gen, newCts.Token))
+            {
+                Name = "PipeDown-X11-Hotkeys",
+                IsBackground = true
+            };
+            _eventThread.Start();
         }
+    }
+
+    private List<HotkeyAction> StopX11LoopAndReleaseHeldKeys()
+    {
+        Thread? threadToJoin;
+        CancellationTokenSource? ctsToCancel;
+        var heldToRelease = new List<HotkeyAction>();
+
+        lock (_lock)
+        {
+            _bindingGeneration++;
+            _x11Active = false;
+            foreach (var b in _bindings)
+            {
+                if (b.IsHeld)
+                {
+                    b.IsHeld = false;
+                    heldToRelease.Add(b.Action);
+                }
+            }
+
+            ctsToCancel = _loopCts;
+            threadToJoin = _eventThread;
+            _loopCts = null;
+            _eventThread = null;
+        }
+
+        // Cancel & join strictly OUTSIDE _lock so event callbacks can never deadlock!
+        try { ctsToCancel?.Cancel(); } catch { }
+        try { threadToJoin?.Join(800); } catch { }
+        try { ctsToCancel?.Dispose(); } catch { }
+
+        return heldToRelease;
     }
 
     private void TryAddBindingLocked(HotkeyAction action, string? combo)
@@ -167,114 +236,78 @@ public sealed class LinuxHotkeyManager : IDisposable
         });
     }
 
-    private void StartX11LoopLocked()
+    /// <summary>
+    /// Sole owner of the X11 Display handle: opens, grabs keys, pumps events, ungrabs, and closes
+    /// on the exact same thread so XCloseDisplay is never called concurrently with XNextEvent.
+    /// </summary>
+    private void RunX11ThreadOwned(List<HotkeyBinding> snapshot, long expectedGen, CancellationToken ct)
     {
+        IntPtr display = IntPtr.Zero;
+        nuint rootWindow = 0;
+        uint[] ignoreMasks = [0, LockMask, Mod2Mask, LockMask | Mod2Mask];
+        var grabbed = new List<HotkeyBinding>();
+
         try
         {
-            _display = XOpenDisplay(null);
-            if (_display == IntPtr.Zero)
+            display = XOpenDisplay(null);
+            if (display == IntPtr.Zero)
+            {
+                _lastBackendError = "XOpenDisplay failed";
+                NotifyListenerLostIfCurrent(expectedGen, "Unable to open X11 display for global shortcuts");
                 return;
+            }
 
-            int screen = XDefaultScreen(_display);
-            _rootWindow = XRootWindow(_display, screen);
+            int screen = XDefaultScreen(display);
+            rootWindow = XRootWindow(display, screen);
 
-            uint[] ignoreMasks = [0, LockMask, Mod2Mask, LockMask | Mod2Mask];
-            int grabbed = 0;
-
-            foreach (var b in _bindings)
+            foreach (var b in snapshot)
             {
                 string xSymName = MapToX11KeysymName(b.KeyName);
                 nuint sym = XStringToKeysym(xSymName);
                 if (sym == 0)
                     continue;
-                byte kc = XKeysymToKeycode(_display, sym);
+                byte kc = XKeysymToKeycode(display, sym);
                 if (kc == 0)
                     continue;
 
                 b.X11Keycode = kc;
                 foreach (uint ig in ignoreMasks)
-                    XGrabKey(_display, kc, b.Modifiers | ig, _rootWindow, 0, GrabModeAsync, GrabModeAsync);
-                grabbed++;
+                    XGrabKey(display, kc, b.Modifiers | ig, rootWindow, 0, GrabModeAsync, GrabModeAsync);
+                grabbed.Add(b);
             }
 
-            if (grabbed == 0)
+            if (grabbed.Count == 0)
             {
-                XCloseDisplay(_display);
-                _display = IntPtr.Zero;
+                _lastBackendError = "No valid X11 keycodes resolved";
+                NotifyListenerLostIfCurrent(expectedGen, "Configured hotkeys could not be bound on X11");
                 return;
             }
 
-            XSync(_display, 0);
-            _running = true;
-            _x11Active = true;
-            _eventThread = new Thread(X11EventLoop)
+            XSync(display, 0);
+            if (IsGenerationCurrent(expectedGen) && !ct.IsCancellationRequested)
+                _x11Active = true;
+
+            while (!ct.IsCancellationRequested && IsGenerationCurrent(expectedGen))
             {
-                Name = "PipeDown-X11-Hotkeys",
-                IsBackground = true
-            };
-            _eventThread.Start();
-        }
-        catch (Exception ex)
-        {
-            LinuxDiagnosticLogger.Warn($"X11 global hotkey init skipped: {ex.Message}");
-            StopX11LoopLocked();
-        }
-    }
-
-    private void StopX11LoopLocked()
-    {
-        _running = false;
-        _x11Active = false;
-
-        if (_eventThread != null)
-        {
-            try { _eventThread.Join(400); } catch { }
-            _eventThread = null;
-        }
-
-        if (_display != IntPtr.Zero)
-        {
-            try
-            {
-                uint[] ignoreMasks = [0, LockMask, Mod2Mask, LockMask | Mod2Mask];
-                foreach (var b in _bindings)
+                if (XPending(display) <= 0)
                 {
-                    if (b.X11Keycode == 0) continue;
-                    foreach (uint ig in ignoreMasks)
-                        XUngrabKey(_display, b.X11Keycode, b.Modifiers | ig, _rootWindow);
-                }
-                XSync(_display, 0);
-                XCloseDisplay(_display);
-            }
-            catch { }
-            _display = IntPtr.Zero;
-        }
-    }
-
-    private void X11EventLoop()
-    {
-        while (_running && _display != IntPtr.Zero)
-        {
-            try
-            {
-                if (XPending(_display) <= 0)
-                {
-                    Thread.Sleep(12);
+                    if (ct.WaitHandle.WaitOne(12))
+                        break;
                     continue;
                 }
 
-                XNextEvent(_display, out XEvent ev);
+                XNextEvent(display, out XEvent ev);
                 if (ev.Type == KeyPressEvent)
                 {
                     uint mods = ev.XKey.State & RelevantModMask;
-                    ProcessKeyTransition((int)ev.XKey.Keycode, isBreak: false, mods, Environment.TickCount64, useX11Code: true);
+                    ProcessKeyTransition((int)ev.XKey.Keycode, isBreak: false, mods, Environment.TickCount64, useX11Code: true, expectedGen);
                 }
                 else if (ev.Type == KeyReleaseEvent)
                 {
                     // Filter X11 synthetic auto-repeat pairs (KeyRelease immediately followed by identical-timestamp KeyPress)
-                    if (XEventsQueued(_display, QueuedAfterReading) > 0)
+                    if (XEventsQueued(display, QueuedAfterReading) > 0)
                     {
-                        XPeekEvent(_display, out XEvent next);
+                        XPeekEvent(display, out XEvent next);
                         if (next.Type == KeyPressEvent &&
                             next.XKey.Time == ev.XKey.Time &&
                             next.XKey.Keycode == ev.XKey.Keycode)
@@ -284,29 +317,86 @@ public sealed class LinuxHotkeyManager : IDisposable
                     }
 
                     uint mods = ev.XKey.State & RelevantModMask;
-                    ProcessKeyTransition((int)ev.XKey.Keycode, isBreak: true, mods, Environment.TickCount64, useX11Code: true);
+                    ProcessKeyTransition((int)ev.XKey.Keycode, isBreak: true, mods, Environment.TickCount64, useX11Code: true, expectedGen);
                 }
             }
-            catch
+        }
+        catch (Exception ex)
+        {
+            _lastBackendError = ex.Message;
+            LinuxDiagnosticLogger.Warn($"X11 global hotkey loop exited: {ex.Message}");
+            NotifyListenerLostIfCurrent(expectedGen, $"X11 shortcut listener stopped: {ex.Message}");
+        }
+        finally
+        {
+            if (IsGenerationCurrent(expectedGen))
+                _x11Active = false;
+
+            if (display != IntPtr.Zero)
             {
-                Thread.Sleep(50);
+                try
+                {
+                    foreach (var b in grabbed)
+                    {
+                        if (b.X11Keycode == 0) continue;
+                        foreach (uint ig in ignoreMasks)
+                            XUngrabKey(display, b.X11Keycode, b.Modifiers | ig, rootWindow);
+                    }
+                    XSync(display, 0);
+                    XCloseDisplay(display);
+                }
+                catch { }
             }
         }
+    }
+
+    private bool IsGenerationCurrent(long gen)
+    {
+        lock (_lock)
+            return !_disposed && _bindingGeneration == gen;
+    }
+
+    private void NotifyListenerLostIfCurrent(long expectedGen, string reason)
+    {
+        List<HotkeyAction> held = [];
+        lock (_lock)
+        {
+            if (_disposed || _bindingGeneration != expectedGen)
+                return;
+            _x11Active = false;
+            foreach (var b in _bindings)
+            {
+                if (b.IsHeld)
+                {
+                    b.IsHeld = false;
+                    held.Add(b.Action);
+                }
+            }
+        }
+
+        foreach (var a in held)
+            try { HotkeyReleased?.Invoke(a); } catch { }
+        try { ListenerLost?.Invoke(reason); } catch { }
     }
 
     /// <summary>Deterministic state-machine hook used by `--check` self-verification.</summary>
     public void SimulateKeyTransitionForSelfCheck(int virtualKeyCode, bool isBreak, uint currentMods, long nowTickMs)
     {
-        ProcessKeyTransition(virtualKeyCode, isBreak, currentMods, nowTickMs, useX11Code: false);
+        long gen;
+        lock (_lock) gen = _bindingGeneration;
+        ProcessKeyTransition(virtualKeyCode, isBreak, currentMods, nowTickMs, useX11Code: false, gen);
     }
 
-    private void ProcessKeyTransition(int code, bool isBreak, uint currentMods, long nowTickMs, bool useX11Code)
+    private void ProcessKeyTransition(int code, bool isBreak, uint currentMods, long nowTickMs, bool useX11Code, long expectedGen)
     {
         List<HotkeyAction>? toFirePress = null;
         List<HotkeyAction>? toFireRelease = null;
 
         lock (_lock)
         {
+            if (_disposed || _bindingGeneration != expectedGen)
+                return;
+
             foreach (var b in _bindings)
             {
                 bool codeMatch = useX11Code ? (b.X11Keycode == code) : (b.VirtualKeyCode == code);
@@ -447,11 +537,18 @@ public sealed class LinuxHotkeyManager : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
         lock (_lock)
         {
-            StopX11LoopLocked();
+            if (_disposed) return;
+            _disposed = true;
+        }
+
+        var released = StopX11LoopAndReleaseHeldKeys();
+        foreach (var act in released)
+            try { HotkeyReleased?.Invoke(act); } catch { }
+
+        lock (_lock)
+        {
             _bindings.Clear();
         }
     }

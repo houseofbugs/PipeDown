@@ -18,6 +18,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly PipeDownController _controller;
     private readonly DispatcherTimer _uiTimer;
+    private readonly CancellationTokenSource _windowCloseCts = new();
     private readonly Border[] _visBars = new Border[17];
     private readonly Border[] _miniBars = new Border[9];
     private readonly float[] _visSmooth = new float[17];
@@ -43,10 +44,17 @@ public sealed partial class MainWindow : Window
     private int _promptIndex;
     private int _healthTickCounter;
 
+    // Serialized enrollment UI state (prevents repeated timer completion & rejects stale async saves)
     private EnrollmentRole _modalEnrollRole = EnrollmentRole.TargetKeep;
     private bool _modalAppendBlockedSlot;
+    private long _activeEnrollSessionId;
+    private bool _enrollFinishInFlight;
     private bool _wasRecordingEnrollment;
     private bool _wasRecordingAb;
+
+    // Single-flight & device-generation-guarded mic health refresh
+    private int _micHealthInFlight;
+    private long _deviceGeneration;
 
     private HotkeyAction? _recordingHotkeyAction;
     private string? _pendingBannerUrl;
@@ -88,14 +96,22 @@ public sealed partial class MainWindow : Window
         BuildVisualizerBars();
 
         _controller.StateChanged += () => Dispatcher.UIThread.Post(SyncAllUiFromState);
-        _controller.DevicesRefreshed += () => Dispatcher.UIThread.Post(PopulateDeviceDropdowns);
+        _controller.DevicesRefreshed += () => Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Increment(ref _deviceGeneration);
+            PopulateDeviceDropdowns();
+        });
 
         PopulateDeviceDropdowns();
         SyncAllUiFromState();
 
         if (!string.IsNullOrWhiteSpace(_controller.StartupRecoveryBanner))
         {
-            ShowInfoBanner("Microphone Recovered", _controller.StartupRecoveryBanner!, null, null);
+            ShowInfoBanner("Microphone Recovery", _controller.StartupRecoveryBanner!, null, null);
+        }
+        else if (!string.IsNullOrWhiteSpace(_controller.PushToTalkWarning))
+        {
+            ShowInfoBanner("Push-to-Talk Muted Safely", _controller.PushToTalkWarning!, null, null);
         }
 
         if (!_controller.Settings.HasCompletedOnboarding)
@@ -137,7 +153,24 @@ public sealed partial class MainWindow : Window
             Hide();
             return;
         }
+
         _uiTimer.Stop();
+        try { _windowCloseCts.Cancel(); } catch { }
+
+        // If MinimizeToTrayOnClose is OFF, route the window close through the normal single QuitApplication path
+        // so Avalonia's OnExplicitShutdown lifetime never leaves a windowless background process running!
+        if (!_allowRealClose)
+        {
+            _allowRealClose = true;
+            if (Application.Current is App app && Application.Current.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            {
+                app.QuitApplication(_controller, desktop);
+            }
+            else
+            {
+                _controller.EmergencyCleanup();
+            }
+        }
     }
 
     private void BuildVisualizerBars()
@@ -181,16 +214,33 @@ public sealed partial class MainWindow : Window
         var t = _controller.Engine.Telemetry;
         var s = _controller.Settings;
         bool muted = _controller.Engine.MicMuted;
+        bool enrolling = _controller.Engine.IsEnrollmentActive;
+        var engineState = _controller.Engine.State;
 
         // 1. Live Status Pill
         string stateText;
         IBrush dotBrush, bgBrush, bdBrush;
-        if (muted)
+        if (enrolling)
         {
-            stateText = "Mic Muted";
+            stateText = "Recording (Private)";
+            dotBrush = BrushBlue; bgBrush = BadgeBlueBg; bdBrush = BadgeBlueBd;
+        }
+        else if (muted)
+        {
+            stateText = _controller.Engine.IsConfirmedMuted ? "Mic Muted" : "Muting...";
             dotBrush = BrushRed; bgBrush = BadgeRedBg; bdBrush = BadgeRedBd;
         }
-        else if (_controller.WaitingForPreferredMic || _controller.Engine.IsMicDisconnectedWaiting)
+        else if (engineState == AudioEngineState.Failed)
+        {
+            stateText = "Audio Error";
+            dotBrush = BrushRed; bgBrush = BadgeRedBg; bdBrush = BadgeRedBd;
+        }
+        else if (engineState == AudioEngineState.Degraded)
+        {
+            stateText = "Degraded";
+            dotBrush = BrushAmber; bgBrush = BadgeAmberBg; bdBrush = BadgeAmberBd;
+        }
+        else if (_controller.WaitingForPreferredMic || _controller.Engine.IsMicDisconnectedWaiting || engineState == AudioEngineState.WaitingForMic)
         {
             stateText = "Waiting for Mic";
             dotBrush = BrushAmber; bgBrush = BadgeAmberBg; bdBrush = BadgeAmberBd;
@@ -234,26 +284,32 @@ public sealed partial class MainWindow : Window
         MiniStateBadgeBorder.Background = bgBrush;
         MiniStateBadgeBorder.BorderBrush = bdBrush;
 
-        string gateLabel = muted
-            ? "Silenced"
-            : !s.FilterEnabled
-                ? "Bypass"
-                : s.UniversalVoiceMode
-                    ? "Any Voice · 48 kHz"
-                    : t.IsNeuralTseActive
-                        ? (t.Hybrid48kMixPercent > 50f ? "Hybrid 48 kHz" : "Voice Lock INT8")
-                        : "Voice Lock (Unenrolled)";
+        string gateLabel = enrolling
+            ? "Virtual Mic Silenced"
+            : muted
+                ? "Silenced"
+                : engineState == AudioEngineState.Failed
+                    ? (_controller.Engine.ActiveError ?? "Stream Failed")
+                    : !s.FilterEnabled
+                        ? "Bypass"
+                        : s.UniversalVoiceMode
+                            ? "Any Voice · 48 kHz"
+                            : t.IsNeuralTseActive
+                                ? (t.Hybrid48kMixPercent > 50f ? "Hybrid 48 kHz" : "Voice Lock INT8")
+                                : "Voice Lock";
         LiveGateBadgeText.Text = gateLabel;
 
         // 2. Live Visualizer Bars
-        float outNorm = muted ? 0f : DbToNorm(t.OutputDb);
+        float outNorm = (muted || enrolling) ? 0f : DbToNorm(t.OutputDb);
         float inNorm = DbToNorm(t.InputDb);
-        float energy = s.FilterEnabled ? outNorm : inNorm;
+        float energy = (s.FilterEnabled && !enrolling) ? outNorm : inNorm;
         IBrush barBrush = muted
             ? BrushRed
-            : t.IsBlockedVoiceClamped
-                ? BrushRed
-                : energy > 0.05f ? BrushGreen : BrushBarIdle;
+            : enrolling
+                ? BrushBlue
+                : t.IsBlockedVoiceClamped
+                    ? BrushRed
+                    : energy > 0.05f ? BrushGreen : BrushBarIdle;
 
         for (int i = 0; i < _visBars.Length; i++)
         {
@@ -277,7 +333,7 @@ public sealed partial class MainWindow : Window
 
         // 3. Home & Settings Level Meters
         HomeInputDbText.Text = t.InputDb <= -62f ? "Quiet" : $"{t.InputDb:F0} dB";
-        HomeOutputDbText.Text = (muted || t.OutputDb <= -68f) ? "Silent" : $"{t.OutputDb:F0} dB";
+        HomeOutputDbText.Text = (muted || enrolling || t.OutputDb <= -68f) ? "Silent" : $"{t.OutputDb:F0} dB";
         SetMeterFill(HomeInputMeterTrack, HomeInputMeterFill, inNorm);
         SetMeterFill(HomeOutputMeterTrack, HomeOutputMeterFill, outNorm);
 
@@ -289,6 +345,7 @@ public sealed partial class MainWindow : Window
 
         if (SettingsView.IsVisible && PaneCalibration.IsVisible)
         {
+            var m = _controller.Engine.GetMetrics();
             CalLiveStateText.Text = stateText;
             CalLiveStateText.Foreground = dotBrush;
             ValTargetSensText.Text = $"Match {t.TargetSimilarity * 100f:F0}% · Goal {s.TargetVoiceSensitivity * 100f:F0}%";
@@ -297,19 +354,19 @@ public sealed partial class MainWindow : Window
             SetMeterFill(BlockedSimTrack, BlockedSimFill, Math.Clamp(t.BlockedSimilarity, 0f, 1f));
 
             InputDbText.Text = $"{t.InputDb:F0} dB";
-            OutputDbText.Text = (muted || t.OutputDb <= -68f) ? "Silent" : $"{t.OutputDb:F0} dB";
+            OutputDbText.Text = (muted || enrolling || t.OutputDb <= -68f) ? "Silent" : $"{t.OutputDb:F0} dB";
             SuppressedStatusText.Text = t.IsOtherVoiceSuppressed ? $"-{t.SuppressionReductionDb:F0} dB" : "Quiet";
             AiAgcBadgeText.Text = $"Auto Volume {(t.AgcGainDb >= 0 ? "+" : "")}{t.AgcGainDb:F1} dB";
-            EnginePerfFooterText.Text = $"Latency: ~{t.LatencyMs:F0} ms · CPU: {t.CpuUsagePercent:F1}% · SIMD: {SimdDsp.SimdCapabilityLabel}";
+            EnginePerfFooterText.Text = $"Latency: ~{t.LatencyMs:F0} ms · CPU: {t.CpuUsagePercent:F1}% · Drops: {m.DroppedCaptureFrames} · SIMD: {SimdDsp.SimdCapabilityLabel}";
 
             SetMeterFill(InputMeterTrack, InputMeterFill, inNorm);
             SetMeterFill(OutputMeterTrack, OutputMeterFill, outNorm);
             SetMeterFill(SuppressedMeterTrack, SuppressedMeterFill, DbToNorm(t.SuppressedOtherDb));
         }
 
-        // 4. Guided Voice Enrollment Progress
+        // 4. Guided Voice Enrollment Progress (single-shot completion guard prevents duplicate async Finish calls!)
         var proc = _controller.Engine.Processor;
-        if (proc.IsRecordingEnrollment)
+        if (proc.IsRecordingEnrollment && !_enrollFinishInFlight)
         {
             _wasRecordingEnrollment = true;
             float elapsed = proc.EnrollmentElapsedSeconds;
@@ -318,15 +375,15 @@ public sealed partial class MainWindow : Window
             EnrollTimeText.Text = $"{elapsed:F1}s / {total:F0}s";
             EnrollFinishBtn.IsEnabled = proc.EnrollmentVoicedSeconds >= 3.5f || elapsed >= 6.0f;
             EnrollStatusText.Text = proc.EnrollmentLiveInputDb > -48f
-                ? $"Listening clearly ({proc.EnrollmentLiveInputDb:F0} dB)..."
-                : "Speak clearly into your mic...";
+                ? $"Listening privately ({proc.EnrollmentLiveInputDb:F0} dB) · Virtual mic muted..."
+                : "Speak clearly into your mic (virtual mic is muted)...";
 
             if (proc.EnrollmentProgress >= 0.999f)
             {
                 CompleteEnrollmentRecording();
             }
         }
-        else if (_wasRecordingEnrollment)
+        else if (_wasRecordingEnrollment && !proc.IsRecordingEnrollment)
         {
             _wasRecordingEnrollment = false;
         }
@@ -351,7 +408,7 @@ public sealed partial class MainWindow : Window
             PlayCleanBtn.IsEnabled = true;
         }
 
-        // 6. Periodic Linux Mic Health Check (~every 4 seconds)
+        // 6. Periodic Linux Mic Health Check (~every 4 seconds, strictly single-flight)
         if (++_healthTickCounter >= 80)
         {
             _healthTickCounter = 0;
@@ -382,7 +439,7 @@ public sealed partial class MainWindow : Window
             WizardMicCombo.ItemsSource = physicalMics;
 
             var selectedMic = physicalMics.FirstOrDefault(d =>
-                string.Equals(d.Id, _controller.ActiveInputSourceId, StringComparison.OrdinalIgnoreCase));
+                string.Equals(d.Id, _controller.ActiveInputSourceId, StringComparison.Ordinal));
             HomeInputMicCombo.SelectedItem = selectedMic;
             SettingsInputMicCombo.SelectedItem = selectedMic;
             WizardMicCombo.SelectedItem = selectedMic;
@@ -390,7 +447,7 @@ public sealed partial class MainWindow : Window
             var physicalSinks = _controller.RenderDevices.Where(d => !d.IsVirtualCable).ToList();
             SettingsMonitorSinkCombo.ItemsSource = physicalSinks;
             SettingsMonitorSinkCombo.SelectedItem = physicalSinks.FirstOrDefault(d =>
-                string.Equals(d.Id, _controller.ActiveMonitorSinkId, StringComparison.OrdinalIgnoreCase));
+                string.Equals(d.Id, _controller.ActiveMonitorSinkId, StringComparison.Ordinal));
         }
         finally
         {
@@ -409,7 +466,6 @@ public sealed partial class MainWindow : Window
             MasterToggleSwitch.IsChecked = s.FilterEnabled;
             BlockedVoiceEnableSwitch.IsChecked = s.BlockedVoiceEnabled;
 
-            // Mute button visual state
             QuickMuteBtn.Content = muted ? "Unmute Mic" : "Mute Mic";
             SetButtonClass(QuickMuteBtn, "danger-pill", muted);
             SetButtonClass(QuickMuteBtn, "secondary", !muted);
@@ -420,7 +476,6 @@ public sealed partial class MainWindow : Window
 
             MiniModeBtn.Content = s.UniversalVoiceMode ? "Any Voice" : "My Voice";
 
-            // Whisper & Listen buttons
             WhisperToggleBtn.Content = s.WhisperBoostEnabled ? "Whisper On" : "Whisper";
             SetButtonClass(WhisperToggleBtn, "primary", s.WhisperBoostEnabled);
             SetButtonClass(WhisperToggleBtn, "secondary", !s.WhisperBoostEnabled);
@@ -435,7 +490,6 @@ public sealed partial class MainWindow : Window
             SetButtonClass(MonitorToggleBtn, "primary", monOn);
             SetButtonClass(MonitorToggleBtn, "secondary", !monOn);
 
-            // Voice mode switcher
             SetButtonClass(ModeAnyVoiceBtn, "active", s.UniversalVoiceMode);
             SetButtonClass(ModeMyVoiceBtn, "active", !s.UniversalVoiceMode);
             HomeAnyVoiceSection.IsVisible = s.UniversalVoiceMode;
@@ -443,7 +497,6 @@ public sealed partial class MainWindow : Window
             HomeMiddleCardHeader.Text = s.UniversalVoiceMode ? "SHARED PC SOUND" : "VOICE PROFILES";
             HomeMiddleCardLinkBtn.Content = s.UniversalVoiceMode ? "Sound & EQ" : "Voice Match";
 
-            // Presets
             SetButtonClass(PresetPoliteBtn, "active", s.ActivePreset == IsolationPreset.PoliteNod);
             SetButtonClass(PresetSelectiveBtn, "active", s.ActivePreset == IsolationPreset.SelectiveHearing);
             SetButtonClass(PresetMuzzleBtn, "active", s.ActivePreset == IsolationPreset.FullMuzzle);
@@ -460,7 +513,6 @@ public sealed partial class MainWindow : Window
                     : "48 kHz DeepFilterNet3 Hybrid + 88% VoxLock INT8 for everyday calls."
             };
 
-            // Voice Tone pills (Home + Settings)
             string toneName = s.TonePreset switch
             {
                 VoiceTonePreset.WarmPodcast => "Warm Podcast",
@@ -473,8 +525,7 @@ public sealed partial class MainWindow : Window
             CustomEqSummaryText.Text = $"· {toneName}";
             SetToneButtonsActive(s.TonePreset);
 
-            // Enrolled voice cards
-            bool hasTarget = _controller.TargetTse.IsEnrolled;
+            bool hasTarget = _controller.HasUsableTargetProfile();
             TargetProfilePillText.Text = hasTarget ? "Saved" : "Needed";
             TargetProfilePillText.Foreground = hasTarget ? BrushGreen : BrushAmber;
             TargetProfilePill.Background = hasTarget ? BadgeGreenBg : BadgeAmberBg;
@@ -496,7 +547,6 @@ public sealed partial class MainWindow : Window
             ResetBlockedProfileBtn.IsVisible = hasBlocked;
             AddBlockedVoiceBtn.IsVisible = hasBlocked && slots < CamPlusPlusEncoder.MaxBlockedVoiceSlots;
 
-            // Settings sliders & toggles
             SliderDistanceGate.Value = Math.Round(s.CloseMicDistanceGate * 100f);
             ValDistanceGateText.Text = $"{s.CloseMicDistanceGate * 100f:F0}%";
             SliderTargetSens.Value = Math.Round(s.TargetVoiceSensitivity * 100f);
@@ -530,24 +580,29 @@ public sealed partial class MainWindow : Window
             CloseToTraySwitch.IsChecked = s.MinimizeToTrayOnClose;
             ShowOsdSwitch.IsChecked = s.ShowHotkeyOsdOverlay;
 
-            // Virtual Mic & Audio server status
             bool virtOk = _controller.VirtualMic is { Success: true };
-            VirtualMicAlertBanner.IsVisible = !virtOk;
+            bool monFallback = _controller.VirtualMic?.UsingMonitorFallback ?? false;
+            VirtualMicAlertBanner.IsVisible = !virtOk || monFallback;
             if (!virtOk)
                 VirtualMicAlertText.Text = _controller.VirtualMicError ?? "Virtual mic unavailable (is PipeWire / PulseAudio running?)";
+            else if (monFallback)
+                VirtualMicAlertText.Text = $"Fallback monitor mode ({_controller.VirtualMic!.SourceName}): module-remap-source unavailable.";
 
             VirtualMicStatusDetailText.Text = virtOk
-                ? $"Active: '{LinuxAudioDeviceManager.PipeDownMicName}' ({_controller.VirtualMic!.SourceName})"
+                ? (monFallback
+                    ? $"Monitor Fallback: {_controller.VirtualMic!.SourceName}"
+                    : $"Active: '{LinuxAudioDeviceManager.PipeDownMicName}' ({_controller.VirtualMic!.SourceName})")
                 : $"Unavailable: {_controller.VirtualMicError ?? "check pactl"}";
-            VirtualMicStatusDetailText.Foreground = virtOk ? BrushGreen : BrushAmber;
+            VirtualMicStatusDetailText.Foreground = (virtOk && !monFallback) ? BrushGreen : BrushAmber;
             AudioServerInfoText.Text = $"Audio server: {_controller.ServerInfo.DisplayLabel}";
             WizVirtualMicTitle.Text = virtOk ? "PipeDown Microphone Ready ✓" : "PipeWire / PulseAudio Not Detected";
             WizVirtualMicSub.Text = virtOk
                 ? $"Running on {_controller.ServerInfo.DisplayLabel}. '{LinuxAudioDeviceManager.PipeDownMicName}' is live with zero driver installation."
                 : (_controller.VirtualMicError ?? "Make sure pipewire-pulse or pulseaudio and pactl are installed.");
 
-            // Shortcuts
-            HotkeyBackendStatusText.Text = _controller.Hotkeys.BackendStatusLabel;
+            HotkeyBackendStatusText.Text = !string.IsNullOrWhiteSpace(_controller.PushToTalkWarning)
+                ? _controller.PushToTalkWarning!
+                : _controller.Hotkeys.BackendStatusLabel;
             HkMicMuteBtn.Content = string.IsNullOrWhiteSpace(s.HotkeyToggleMicMute) ? "None" : s.HotkeyToggleMicMute;
             HkVoiceModeBtn.Content = string.IsNullOrWhiteSpace(s.HotkeyToggleVoiceMode) ? "None" : s.HotkeyToggleVoiceMode;
             HkFilterToggleBtn.Content = string.IsNullOrWhiteSpace(s.HotkeyToggleIsolation) ? "None" : s.HotkeyToggleIsolation;
@@ -556,7 +611,6 @@ public sealed partial class MainWindow : Window
             SetButtonClass(MuteBehaviorHoldMuteBtn, "active", s.MicMuteBehavior == MicMuteShortcutBehavior.PushToMute);
             SetButtonClass(MuteBehaviorHoldTalkBtn, "active", s.MicMuteBehavior == MicMuteShortcutBehavior.PushToTalk);
 
-            // Versions
             string ver = LinuxUpdater.GetDisplayVersion();
             AboutVersionText.Text = ver;
             SystemVersionFooterText.Text = $"PipeDown {ver} · Safe Mic Recovery On";
@@ -637,7 +691,6 @@ public sealed partial class MainWindow : Window
     }
 
     private void ToggleMiniBarBtn_Click(object? sender, RoutedEventArgs e) => SetMiniBarMode(!_isMiniBarMode);
-
     private void OpenSettingsBtn_Click(object? sender, RoutedEventArgs e) => ShowSettingsTab(0);
     private void OpenAboutBtn_Click(object? sender, RoutedEventArgs e) => ShowSettingsTab(5);
 
@@ -751,13 +804,24 @@ public sealed partial class MainWindow : Window
         => _controller.SetMicMuted(!_controller.Engine.MicMuted);
 
     private void MiniModeBtn_Click(object? sender, RoutedEventArgs e)
-        => _controller.SetUniversalMode(!_controller.Settings.UniversalVoiceMode);
+    {
+        var res = _controller.TrySetUniversalMode(!_controller.Settings.UniversalVoiceMode);
+        if (!res.Success && !string.IsNullOrWhiteSpace(res.Error))
+            ShowInfoBanner("My Voice Unavailable", res.Error!, null, null);
+    }
 
     private void ModeAnyVoiceBtn_Click(object? sender, RoutedEventArgs e)
         => _controller.SetUniversalMode(true);
 
     private void ModeMyVoiceBtn_Click(object? sender, RoutedEventArgs e)
-        => _controller.SetUniversalMode(false);
+    {
+        var res = _controller.TrySetUniversalMode(false);
+        if (!res.Success)
+        {
+            ShowInfoBanner("Record My Voice First", res.Error ?? "Record a 6–15s voice sample to unlock My Voice mode.", null, null);
+            OpenEnrollmentModal(EnrollmentRole.TargetKeep, appendSlot: false);
+        }
+    }
 
     private void PresetPoliteBtn_Click(object? sender, RoutedEventArgs e)
         => _controller.ApplyPreset(IsolationPreset.PoliteNod);
@@ -791,7 +855,7 @@ public sealed partial class MainWindow : Window
     }
 
     // =========================================================================
-    // ENROLLMENT MODAL (MY VOICE & BLOCKED VOICE)
+    // PRIVATE ENROLLMENT MODAL (MY VOICE & BLOCKED VOICE)
     // =========================================================================
     private void StartTargetEnrollmentBtn_Click(object? sender, RoutedEventArgs e)
         => OpenEnrollmentModal(EnrollmentRole.TargetKeep, appendSlot: false);
@@ -806,12 +870,15 @@ public sealed partial class MainWindow : Window
     {
         _modalEnrollRole = role;
         _modalAppendBlockedSlot = appendSlot;
+        _enrollFinishInFlight = false;
+        _activeEnrollSessionId = 0;
+
         EnrollModalTitle.Text = role == EnrollmentRole.TargetKeep
             ? "Record My Voice"
             : (appendSlot ? "Add Another Blocked Voice" : "Record Blocked Voice");
         EnrollModalSubtitle.Text = role == EnrollmentRole.TargetKeep
-            ? "Read the paragraph below at your normal desk distance for 6–15 seconds."
-            : "Stay quiet at your PC while the nearby person speaks from their own desk for 6–15 seconds.";
+            ? "Read the paragraph below at your normal desk distance for 6–15 seconds. Your virtual mic stays completely muted while recording."
+            : "Stay quiet at your PC while the nearby person speaks from their own desk for 6–15 seconds. Your virtual mic stays muted.";
         EnrollPromptText.Text = role == EnrollmentRole.TargetKeep
             ? TargetPrompts[_promptIndex % TargetPrompts.Length]
             : BlockedPrompts[_promptIndex % BlockedPrompts.Length];
@@ -833,25 +900,44 @@ public sealed partial class MainWindow : Window
 
     private void EnrollStartBtn_Click(object? sender, RoutedEventArgs e)
     {
+        var (started, sessionId, err) = _controller.Engine.StartPrivateEnrollment(_modalEnrollRole, 15.0f, _modalAppendBlockedSlot);
+        if (!started)
+        {
+            EnrollStatusText.Text = err ?? "Could not start private voice recording.";
+            return;
+        }
+
+        _activeEnrollSessionId = sessionId;
+        _enrollFinishInFlight = false;
         EnrollStartBtn.IsEnabled = false;
         EnrollFinishBtn.IsEnabled = false;
-        EnrollStatusText.Text = "Listening...";
-        _controller.Engine.Processor.StartVoiceEnrollmentRecording(_modalEnrollRole, 15.0f, _modalAppendBlockedSlot);
+        EnrollStatusText.Text = "Listening privately (virtual mic muted)...";
     }
 
     private void EnrollFinishBtn_Click(object? sender, RoutedEventArgs e) => CompleteEnrollmentRecording();
 
     private void CompleteEnrollmentRecording()
     {
+        if (_enrollFinishInFlight || _activeEnrollSessionId <= 0)
+            return;
+
+        _enrollFinishInFlight = true;
+        long sessionId = _activeEnrollSessionId;
         EnrollStartBtn.IsEnabled = false;
         EnrollFinishBtn.IsEnabled = false;
-        EnrollStatusText.Text = "Analyzing voiceprint on CPU...";
+        EnrollStatusText.Text = "Analyzing voiceprint privately on CPU...";
 
         _ = Task.Run(() =>
         {
-            var res = _controller.Engine.Processor.FinishVoiceEnrollment();
+            var res = _controller.Engine.FinishPrivateEnrollment(sessionId);
             Dispatcher.UIThread.Post(() =>
             {
+                _enrollFinishInFlight = false;
+                // Strictly reject stale async completions if user canceled mid-analysis!
+                if (res.WasStale || sessionId != _activeEnrollSessionId)
+                    return;
+
+                _activeEnrollSessionId = 0;
                 if (res.Success)
                 {
                     _controller.SaveCompletedEnrollment(res.Role, res.TargetTse, res.Embedding);
@@ -869,7 +955,9 @@ public sealed partial class MainWindow : Window
 
     private void CancelEnrollBtn_Click(object? sender, RoutedEventArgs e)
     {
-        _controller.Engine.Processor.CancelEnrollmentRecording();
+        _activeEnrollSessionId = 0;
+        _enrollFinishInFlight = false;
+        _controller.Engine.CancelPrivateEnrollment();
         EnrollmentModal.IsVisible = false;
     }
 
@@ -1012,21 +1100,30 @@ public sealed partial class MainWindow : Window
     {
         if (_isUpdatingUi) return;
         if (HomeInputMicCombo.SelectedItem is AudioDeviceInfo dev)
+        {
+            Interlocked.Increment(ref _deviceGeneration);
             _controller.SelectInputMicrophone(dev);
+        }
     }
 
     private void SettingsInputMicCombo_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_isUpdatingUi) return;
         if (SettingsInputMicCombo.SelectedItem is AudioDeviceInfo dev)
+        {
+            Interlocked.Increment(ref _deviceGeneration);
             _controller.SelectInputMicrophone(dev);
+        }
     }
 
     private void WizardMicCombo_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_isUpdatingUi) return;
         if (WizardMicCombo.SelectedItem is AudioDeviceInfo dev)
+        {
+            Interlocked.Increment(ref _deviceGeneration);
             _controller.SelectInputMicrophone(dev);
+        }
     }
 
     private void SettingsMonitorSinkCombo_SelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -1036,10 +1133,14 @@ public sealed partial class MainWindow : Window
     }
 
     private void RefreshDevicesBtn_Click(object? sender, RoutedEventArgs e)
-        => _controller.RefreshDevicesAndStartIfNeeded(restartEngine: false);
+    {
+        Interlocked.Increment(ref _deviceGeneration);
+        _controller.RefreshDevicesAndStartIfNeeded(restartEngine: false);
+    }
 
     private void RecreateVirtualMicBtn_Click(object? sender, RoutedEventArgs e)
     {
+        Interlocked.Increment(ref _deviceGeneration);
         _controller.EnsureVirtualMicReady();
         _controller.RefreshDevicesAndStartIfNeeded(restartEngine: true);
     }
@@ -1052,17 +1153,44 @@ public sealed partial class MainWindow : Window
 
     private void RestoreRealMicBtn_Click(object? sender, RoutedEventArgs e) => _controller.RestoreRealMicNow();
 
+    /// <summary>
+    /// Single-flight, cancellation-aware, device-generation-validated mic health refresh.
+    /// Never overlaps concurrent `pactl` probes and never publishes stale results after a device switch.
+    /// </summary>
     private async Task RefreshMicHealthAsync()
     {
-        var (phys, virt) = await Task.Run(() => _controller.CheckMicHealth());
-        Dispatcher.UIThread.Post(() =>
+        if (_windowCloseCts.IsCancellationRequested)
+            return;
+        if (Interlocked.CompareExchange(ref _micHealthInFlight, 1, 0) != 0)
+            return;
+
+        long capturedGen = Volatile.Read(ref _deviceGeneration);
+        var ct = _windowCloseCts.Token;
+
+        try
         {
-            bool needsFix = phys.NeedsFix || virt.NeedsFix;
-            MicHealthBanner.IsVisible = needsFix;
-            if (needsFix)
-                MicHealthBannerText.Text = phys.NeedsFix ? phys.Summary : virt.Summary;
-            MicHealthDetailText.Text = $"{phys.Summary}  ·  {virt.Summary}";
-        });
+            var (phys, virt) = await Task.Run(() => _controller.CheckMicHealth(), ct);
+            if (ct.IsCancellationRequested || capturedGen != Volatile.Read(ref _deviceGeneration))
+                return;
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ct.IsCancellationRequested || capturedGen != Volatile.Read(ref _deviceGeneration))
+                    return;
+
+                bool needsFix = phys.NeedsFix || virt.NeedsFix;
+                MicHealthBanner.IsVisible = needsFix;
+                if (needsFix)
+                    MicHealthBannerText.Text = phys.NeedsFix ? phys.Summary : virt.Summary;
+                MicHealthDetailText.Text = $"{phys.Summary}  ·  {virt.Summary}";
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+        finally
+        {
+            Volatile.Write(ref _micHealthInFlight, 0);
+        }
     }
 
     private void FixMicHealthBtn_Click(object? sender, RoutedEventArgs e)
@@ -1149,6 +1277,8 @@ public sealed partial class MainWindow : Window
             _controller.Settings.MicMuteBehavior = beh;
             _controller.ApplyHotkeyBindings();
             _controller.SaveAndApplySettings();
+            if (!string.IsNullOrWhiteSpace(_controller.PushToTalkWarning))
+                ShowInfoBanner("Push-to-Talk Muted Safely", _controller.PushToTalkWarning!, null, null);
         }
     }
 
@@ -1241,7 +1371,10 @@ public sealed partial class MainWindow : Window
             LblUpdateStatus.Text = "Checking GitHub Releases...";
         }
 
-        var res = await LinuxUpdater.CheckForUpdateAsync();
+        var res = await LinuxUpdater.CheckForUpdateAsync(_windowCloseCts.Token);
+        if (_windowCloseCts.IsCancellationRequested)
+            return;
+
         Dispatcher.UIThread.Post(() =>
         {
             CheckUpdatesBtn.IsEnabled = true;
@@ -1313,13 +1446,13 @@ public sealed partial class MainWindow : Window
 
     private void FullExitBtn_Click(object? sender, RoutedEventArgs e)
     {
-        AllowRealClose();
         if (Application.Current is App app && Application.Current.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             app.QuitApplication(_controller, desktop);
         }
         else
         {
+            AllowRealClose();
             _controller.EmergencyCleanup();
             Close();
         }

@@ -174,8 +174,11 @@ exit 0
 EOF
 chmod 755 "${DEB_ROOT}/DEBIAN/prerm"
 
-DEB_NAME="pipedown_${DEB_VERSION}_amd64.deb"
-echo "=== Building ${DEB_NAME} (xz compression for max Debian/Ubuntu compatibility) ==="
+# Use GitHub-safe filename (no '~' which GitHub rewrites to '.' on release upload)
+# while keeping proper Debian-sortable '~' inside DEBIAN/control Version!
+DEB_FILE_VER="${DEB_VERSION//\~/.}"
+DEB_NAME="pipedown_${DEB_FILE_VER}_amd64.deb"
+echo "=== Building ${DEB_NAME} (DEBIAN/control Version=${DEB_VERSION}, xz compression) ==="
 dpkg-deb -Zxz --root-owner-group --build "${DEB_ROOT}" "${OUT_DIST}/${DEB_NAME}"
 
 # 5. Also build portable Linux x64 tarball (for Arch, Fedora, NixOS, etc.)

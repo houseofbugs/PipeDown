@@ -1,20 +1,6 @@
 name: Build Linux Beta (.deb)
 
 on:
-  push:
-    branches: [ main ]
-    paths:
-      - 'Linux/**'
-      - 'Dsp/**'
-      - 'Models/**'
-      - '.github/workflows/build-linux.yml'
-  pull_request:
-    branches: [ main ]
-    paths:
-      - 'Linux/**'
-      - 'Dsp/**'
-      - 'Models/**'
-      - '.github/workflows/build-linux.yml'
   workflow_dispatch:
 
 jobs:

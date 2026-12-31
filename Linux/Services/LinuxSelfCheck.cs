@@ -49,7 +49,7 @@ public static class LinuxSelfCheck
                 File.WriteAllText(reportPath, log.ToString());
                 return 4;
             }
-            Log("[PipeDown Linux Check] [1/17] HTTPS domain pinning & SHA-256 verification OK.");
+            Log("[PipeDown Linux Check] [1/22] HTTPS domain pinning & SHA-256 verification OK.");
 
             // 2. LinuxMicCrashJournal atomic write/read/clear roundtrip
             string testJournalPath = Path.Combine(Path.GetTempPath(), $"pd_linux_journal_{Guid.NewGuid():N}.json");
@@ -70,7 +70,7 @@ public static class LinuxSelfCheck
                 File.WriteAllText(reportPath, log.ToString());
                 return 5;
             }
-            Log("[PipeDown Linux Check] [2/17] LinuxMicCrashJournal atomic roundtrip OK.");
+            Log("[PipeDown Linux Check] [2/22] LinuxMicCrashJournal atomic roundtrip OK.");
 
             // 3. Unix Domain Socket IPC roundtrip (single-instance & CLI control)
             string testSock = Path.Combine(Path.GetTempPath(), $"pd_ipc_check_{Guid.NewGuid():N}.sock");
@@ -86,7 +86,7 @@ public static class LinuxSelfCheck
                     return 6;
                 }
             }
-            Log("[PipeDown Linux Check] [3/17] Unix Domain Socket CLI/IPC roundtrip OK.");
+            Log("[PipeDown Linux Check] [3/22] Unix Domain Socket CLI/IPC roundtrip OK.");
 
             // 4. Native & ONNX engine initialization (VoxLock v2 INT8, libdf.so, CAM++, librnnoise.so)
             using var proc = new VoiceIsolationProcessor();
@@ -102,7 +102,7 @@ public static class LinuxSelfCheck
                 File.WriteAllText(reportPath, log.ToString());
                 return 2;
             }
-            Log("[PipeDown Linux Check] [4/17] All 4 AI engines loaded on Linux x64 OK.");
+            Log("[PipeDown Linux Check] [4/22] All 4 AI engines loaded on Linux x64 OK.");
 
             // 5. AVX2/FMA SIMD dot-product parity
             var rng = new Random(42);
@@ -120,7 +120,7 @@ public static class LinuxSelfCheck
                 File.WriteAllText(reportPath, log.ToString());
                 return 15;
             }
-            Log($"[PipeDown Linux Check] [5/17] SIMD DotProduct parity OK (Err={dotErr:E2}).");
+            Log($"[PipeDown Linux Check] [5/22] SIMD DotProduct parity OK (Err={dotErr:E2}).");
 
             // 6. 91-tap Kaiser FIR frequency response
             static double EvalFirDb(ReadOnlySpan<float> h, double freqHz)
@@ -147,7 +147,7 @@ public static class LinuxSelfCheck
                 File.WriteAllText(reportPath, log.ToString());
                 return 16;
             }
-            Log($"[PipeDown Linux Check] [6/17] 91-Tap Kaiser FIR OK (6k={db6k:F2}dB, 8.5k={db8500:F2}dB).");
+            Log($"[PipeDown Linux Check] [6/22] 91-Tap Kaiser FIR OK (6k={db6k:F2}dB, 8.5k={db8500:F2}dB).");
 
             static float[] SynthesizeVoice48k(double seconds, double baseF0, double formant1, double formant2, float amp)
             {
@@ -211,7 +211,7 @@ public static class LinuxSelfCheck
                     return 8;
             }
             finally { try { Directory.Delete(tempBackupRoot, recursive: true); } catch { } }
-            Log($"[PipeDown Linux Check] [7/17] Target + Multi-Slot Blocked Enrollment, Auto-Tune & .pipedown Backup OK.");
+            Log($"[PipeDown Linux Check] [7/22] Target + Multi-Slot Blocked Enrollment, Auto-Tune & .pipedown Backup OK.");
 
             // 8. Pure VoxLock zero >8 kHz bleed
             {
@@ -227,7 +227,7 @@ public static class LinuxSelfCheck
                     (MathF.Sqrt(SimdDsp.SumSquares(hfTone.AsSpan(24000, 20000)) / 20000f) + 1e-9f) /
                     (MathF.Sqrt(SimdDsp.SumSquares(hfOut.AsSpan(24000, 20000)) / 20000f) + 1e-9f));
                 if (attenHfDb < 55f) return 17;
-                Log($"[PipeDown Linux Check] [8/17] Pure VoxLock Zero Air-Bleed OK ({attenHfDb:F1} dB).");
+                Log($"[PipeDown Linux Check] [8/22] Pure VoxLock Zero Air-Bleed OK ({attenHfDb:F1} dB).");
             }
 
             // 9. DeepFilterNet3 48 kHz broadband noise suppression + 9.6 kHz studio air preservation
@@ -276,7 +276,7 @@ public static class LinuxSelfCheck
                 double vox9600 = MeasureTone(voxAir, 24000, 20000, 9600.0);
                 if (nAttenDb < 18.0f || dfn9600 < 0.0003 || dfn9600 <= vox9600 * 20.0)
                     return 18;
-                Log($"[PipeDown Linux Check] [9/17] libdf.so 48 kHz Noise Suppression ({nAttenDb:F1} dB) & 9.6 kHz Air OK.");
+                Log($"[PipeDown Linux Check] [9/22] libdf.so 48 kHz Noise Suppression ({nAttenDb:F1} dB) & 9.6 kHz Air OK.");
             }
 
             // 10. Hybrid Crossfade Phase Alignment (<= 2 samples) + Real-time speed benchmark
@@ -294,7 +294,7 @@ public static class LinuxSelfCheck
             for (int h = 0; h < 48000 / 256; h++)
                 proc.Process(targetSpeech48k.AsSpan((h * 256) % (targetSpeech48k.Length - 256), 256), outHop, 0.3f, 10f);
             double rtf = ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency) / 1000.0;
-            Log($"[PipeDown Linux Check] [10/17] Hybrid Phase Lag={measuredLag} samples | 1s Hybrid RTF={rtf:F4} (AvgStep={proc.TseEngine.AvgStepInferenceMs:F2} ms).");
+            Log($"[PipeDown Linux Check] [10/22] Hybrid Phase Lag={measuredLag} samples | 1s Hybrid RTF={rtf:F4} (AvgStep={proc.TseEngine.AvgStepInferenceMs:F2} ms).");
             if (rtf > 0.95)
             {
                 Log($"[PipeDown Linux Check] FAILED: Hybrid RTF={rtf:F4} exceeded 0.95!");
@@ -318,7 +318,7 @@ public static class LinuxSelfCheck
                 }
                 if (gate.CurrentStatus != LiveSpeakerStatus.BothSpeaking || gate.CurrentGainLinear < 0.99f)
                     return 10;
-                Log("[PipeDown Linux Check] [11/17] DualSpeakerGate exact -inf dB clamp & double-talk preservation OK.");
+                Log("[PipeDown Linux Check] [11/22] DualSpeakerGate exact -inf dB clamp & double-talk preservation OK.");
             }
 
             // 12. Click Shaver, Whisper Boost, Scream Tamer, 4-Band Custom EQ
@@ -368,7 +368,7 @@ public static class LinuxSelfCheck
                 if (bBuf.Any(float.IsNaN) || bBuf.Max(MathF.Abs) <= cBuf.Max(MathF.Abs) * 2.2f)
                     return 14;
 
-                Log("[PipeDown Linux Check] [12/17] Click Shaver, Whisper Boost, Scream Tamer & 4-Band EQ OK.");
+                Log("[PipeDown Linux Check] [12/22] Click Shaver, Whisper Boost, Scream Tamer & 4-Band EQ OK.");
             }
 
             // 13. Universal Any Voice Mode + Smart Close-Mic Distance Gate + Universal Blocked Voice Clamp
@@ -421,7 +421,7 @@ public static class LinuxSelfCheck
                     }
                 }
                 if (!sawMuted || minTail > 1e-6f) return 28;
-                Log($"[PipeDown Linux Check] [13/17] Universal Any Voice ({atten:F1} dB), Distance Gate & Blocked Clamp OK.");
+                Log($"[PipeDown Linux Check] [13/22] Universal Any Voice ({atten:F1} dB), Distance Gate & Blocked Clamp OK.");
             }
 
             // 14. Universal 10s Eco-Sleep & Instant Pre-Roll Wake
@@ -438,7 +438,7 @@ public static class LinuxSelfCheck
                     wakePk = Math.Max(wakePk, outHop.Max(MathF.Abs));
                 }
                 if (!slept || ecoProc.Telemetry.IsEcoSleeping || wakePk <= 0.015f) return 29;
-                Log($"[PipeDown Linux Check] [14/17] Universal 10s Eco-Sleep & Pre-Roll Wake OK (WakePeak={wakePk:F3}).");
+                Log($"[PipeDown Linux Check] [14/22] Universal 10s Eco-Sleep & Pre-Roll Wake OK (WakePeak={wakePk:F3}).");
             }
 
             // 15. librnnoise.so Dry/Wet Alignment & NaN/Infinity Immunity
@@ -479,7 +479,7 @@ public static class LinuxSelfCheck
                     if (outHop.Any(s => !float.IsFinite(s))) finite = false;
                 }
                 if (Math.Abs(bestLag) > 2 || !finite) return 30;
-                Log($"[PipeDown Linux Check] [15/17] librnnoise.so Phase Lag={bestLag} samples & NaN/Inf Immunity OK.");
+                Log($"[PipeDown Linux Check] [15/22] librnnoise.so Phase Lag={bestLag} samples & NaN/Inf Immunity OK.");
             }
 
             // 16. LinuxDiagnosticLogger Rotation, /home/<user> PII Scrubbing & Boot Mic Guard
@@ -506,7 +506,7 @@ public static class LinuxSelfCheck
                 var wRes = LinuxAudioDeviceManager.ResolveSavedOrInitialMicrophone(fakeDevs, "alsa_input.old_usb", "HyperX Cloud III", out bool wait2);
                 if (!wait1 || bRes != null || wait2 || wRes?.Id != "alsa_input.new_usb")
                     return 24;
-                Log("[PipeDown Linux Check] [16/17] LinuxDiagnosticLogger PII Scrubbing & USB Boot Mic Guard OK.");
+                Log("[PipeDown Linux Check] [16/22] LinuxDiagnosticLogger PII Scrubbing & USB Boot Mic Guard OK.");
             }
 
             // 17. LinuxHotkeyManager 7-Slot Hold/Release State Machine & Null-Safe Health Check
@@ -528,10 +528,120 @@ public static class LinuxSelfCheck
                     pressed[0] != HotkeyAction.ToggleMicMute || pressed[1] != HotkeyAction.ToggleVoiceMode ||
                     nullHealth.IsAvailable)
                     return 31;
-                Log("[PipeDown Linux Check] [17/17] Hotkey 7-Slot Hold/Release Lifecycle & Mic Health Null-Safety OK.");
+                Log("[PipeDown Linux Check] [17/22] Hotkey 7-Slot Hold/Release Lifecycle & Mic Health Null-Safety OK.");
             }
 
-            Log("[PipeDown Linux Check] ALL 17 CHECKS PASSED!");
+            // 18. Strict CLI argument parser (rejects unknown, missing value, conflicting flags with zero side effects)
+            {
+                var p1 = Program.ParseCliArgs(["--preset"]);
+                var p2 = Program.ParseCliArgs(["--unknown-flag"]);
+                var p3 = Program.ParseCliArgs(["--headless", "--toggle-mute"]);
+                var p4 = Program.ParseCliArgs(["--preset", "selective"]);
+                if (p1.Intent != CliIntent.InvalidArguments ||
+                    p2.Intent != CliIntent.InvalidArguments ||
+                    p3.Intent != CliIntent.InvalidArguments ||
+                    p4.Intent != CliIntent.SendIpcCommand || p4.IpcCommand != "PRESET:selective")
+                    return 32;
+                Log("[PipeDown Linux Check] [18/22] Strict CLI Argument Parser Validation OK.");
+            }
+
+            // 19. Updater numeric sorting (shuffled releases, drafts, beta.2 vs beta.10, stable > beta)
+            {
+                var shuffled = new[]
+                {
+                    new LinuxReleaseCandidate { Tag = "v1.3.0-linux-beta.2", IsPrerelease = true, DebDownloadUrl = "https://github.com/houseofbugs/PipeDown/releases/download/v1.3.0-linux-beta.2/p_amd64.deb" },
+                    new LinuxReleaseCandidate { Tag = "v1.3.0-linux-beta.10", IsPrerelease = true, DebDownloadUrl = "https://github.com/houseofbugs/PipeDown/releases/download/v1.3.0-linux-beta.10/p_amd64.deb" },
+                    new LinuxReleaseCandidate { Tag = "v1.4.0-linux-beta.1", IsDraft = true, IsPrerelease = true, DebDownloadUrl = "https://github.com/houseofbugs/PipeDown/releases/download/v1.4.0-linux-beta.1/p_amd64.deb" },
+                    new LinuxReleaseCandidate { Tag = "v2.0.0", IsPrerelease = false, DebDownloadUrl = null, TarballDownloadUrl = null } // Windows-only release
+                };
+                var resBeta = LinuxUpdater.SelectLatestEligibleRelease(shuffled, "v1.3.0-linux-beta.2", includePrereleases: true);
+                if (!resBeta.IsUpdateAvailable || resBeta.LatestTag != "v1.3.0-linux-beta.10")
+                    return 33;
+                var withStable = shuffled.Append(new LinuxReleaseCandidate { Tag = "v1.3.0", IsPrerelease = false, DebDownloadUrl = "https://github.com/houseofbugs/PipeDown/releases/download/v1.3.0/p_amd64.deb" });
+                var resStable = LinuxUpdater.SelectLatestEligibleRelease(withStable, "v1.3.0-linux-beta.10", includePrereleases: true);
+                if (!resStable.IsUpdateAvailable || resStable.LatestTag != "v1.3.0")
+                    return 33;
+                Log("[PipeDown Linux Check] [19/22] Updater Channel Filtering & Numeric Ordering (beta.2 < beta.10 < stable) OK.");
+            }
+
+            // 20. Deterministic mic resolver (no fuzzy substring, no duplicate name ambiguity) & exact module row parser
+            {
+                var wrongList = new[] { new AudioDeviceInfo { Id = "wrong", Name = "USB Mic Pro" } };
+                var fuzzyRes = LinuxAudioDeviceManager.ResolveSavedOrInitialMicrophone(wrongList, "gone", "USB Mic", out bool fuzzyWait);
+                var dupList = new[]
+                {
+                    new AudioDeviceInfo { Id = "dup1", Name = "USB Mic" },
+                    new AudioDeviceInfo { Id = "dup2", Name = "USB Mic" }
+                };
+                var dupRes = LinuxAudioDeviceManager.ResolveSavedOrInitialMicrophone(dupList, "gone", "USB Mic", out bool dupWait);
+                var hwList = new[]
+                {
+                    new AudioDeviceInfo { Id = "alsa_new", Name = "USB Mic Renamed", StableHardwareId = "serial:HX-999" }
+                };
+                var hwRes = LinuxAudioDeviceManager.ResolveSavedOrInitialMicrophone(hwList, "alsa_old", "USB Mic", out bool hwWait, savedHardwareId: "serial:HX-999");
+
+                string modSample =
+                    "44\tmodule-loopback\tsource=pipedown_virtual_mic sink=other\n" +
+                    "45\tmodule-null-sink\tsink_name=pipedown_virtual_sink_secondary\n" +
+                    "46\tmodule-null-sink\tsink_name=pipedown_virtual_sink rate=48000\n" +
+                    "47\tmodule-remap-source\tmaster=pipedown_virtual_sink.monitor source_name=pipedown_virtual_mic\n";
+                var parsedMods = LinuxAudioDeviceManager.ParseShortModuleRows(modSample);
+                bool mod44Bad = parsedMods.Any(m => m.Id == 44 && m.ModuleName == "module-remap-source");
+                bool mod45Bad = parsedMods.Any(m => m.Id == 45 && m.Args.TryGetValue("sink_name", out var s) && s == LinuxAudioDeviceManager.VirtualSinkName);
+                bool mod46Good = parsedMods.Any(m => m.Id == 46 && m.ModuleName == "module-null-sink" && m.Args.GetValueOrDefault("sink_name") == LinuxAudioDeviceManager.VirtualSinkName);
+                bool mod47Good = parsedMods.Any(m => m.Id == 47 && m.ModuleName == "module-remap-source" && m.Args.GetValueOrDefault("source_name") == LinuxAudioDeviceManager.VirtualMicName);
+
+                if (fuzzyRes != null || !fuzzyWait || dupRes != null || !dupWait || hwRes?.Id != "alsa_new" || hwWait ||
+                    mod44Bad || mod45Bad || !mod46Good || !mod47Good)
+                    return 34;
+                Log("[PipeDown Linux Check] [20/22] Deterministic Hardware Mic Resolver & Exact Module Parser OK.");
+            }
+
+            // 21. IPC exclusive lock ownership + byte-by-byte fragmented stream framing
+            {
+                string ipcTestSock = Path.Combine(Path.GetTempPath(), $"pd_ipc_frag_{Guid.NewGuid():N}.sock");
+                using var primary = new LinuxIpcService(ipcTestSock);
+                var st1 = primary.TryStartServerDetailed(cmd => $"OK:{cmd}");
+                using (var secondary = new LinuxIpcService(ipcTestSock))
+                {
+                    var st2 = secondary.TryStartServerDetailed(_ => "NOPE");
+                    if (st1 != IpcStartStatus.Started || st2 != IpcStartStatus.AlreadyOwnedByPrimary)
+                        return 35;
+                }
+                // Secondary disposal MUST NOT delete primary's socket!
+                if (!File.Exists(ipcTestSock))
+                    return 35;
+
+                // Send "PRESET:SELECTIVE\n" 1 byte at a time across Unix socket stream
+                using var client = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+                client.Connect(new System.Net.Sockets.UnixDomainSocketEndPoint(ipcTestSock));
+                byte[] cmdBytes = Encoding.UTF8.GetBytes("PRESET:SELECTIVE\n");
+                for (int i = 0; i < cmdBytes.Length; i++)
+                    client.Send(cmdBytes, i, 1, System.Net.Sockets.SocketFlags.None);
+                byte[] rBuf = new byte[256];
+                int rn = client.Receive(rBuf);
+                string fragReply = Encoding.UTF8.GetString(rBuf, 0, rn).Trim();
+                if (fragReply != "OK:PRESET:SELECTIVE")
+                    return 35;
+                Log("[PipeDown Linux Check] [21/22] IPC Exclusive Lock Ownership & Byte-Fragmented Framing OK.");
+            }
+
+            // 22. Non-owner PipeDownController disposal safety & My Voice enrollment guard
+            {
+                string tmpRt = Path.Combine(Path.GetTempPath(), "pd_nonowner_chk_" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(tmpRt);
+                try
+                {
+                    using var c = new PipeDownController();
+                    var modeAttempt = c.TrySetUniversalMode(false);
+                    if (modeAttempt.Success)
+                        return 36;
+                }
+                finally { try { Directory.Delete(tmpRt, recursive: true); } catch { } }
+                Log("[PipeDown Linux Check] [22/22] Unenrolled My Voice Guard & Non-Owner Disposal Safety OK.");
+            }
+
+            Log("[PipeDown Linux Check] ALL 22 CHECKS PASSED!");
             File.WriteAllText(reportPath, log.ToString());
             return 0;
         }
